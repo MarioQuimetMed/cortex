@@ -1,4 +1,4 @@
-use cortex_lib::{capcut, ffmpeg, fillers, fonts, model::*, render, repeats::*, sfx, speech, timeline::*, voice};
+use cortex_lib::{capcut, ffmpeg, fillers, fonts, model::*, render, repeats::*, sfx, speech, timeline::*, update, voice};
 use std::path::Path;
 
 /// Cada palabra dura 0,3 s y cada frase va seguida de 1 s de silencio.
@@ -341,4 +341,60 @@ fn respeta_las_palabras_con_significado() {
 fn abre_proyectos_sin_idioma_guardado() {
     let old = r#"{"id":"x","name":"x","source":"x","preview":null,"media":{"width":1,"height":1,"duration":1,"fps":30,"hasAudio":true},"speech":[],"words":[],"peaks":[],"settings":{}}"#;
     assert_eq!(serde_json::from_str::<Project>(old).unwrap().language, "es");
+}
+
+/// Imita GitHub Releases: la última versión es la 0.10.0. `sum` es la suma publicada.
+fn releases(content: &'static [u8], sum: String) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/releases", server.local_addr().unwrap());
+    let here = base.clone();
+    std::thread::spawn(move || for stream in server.incoming() {
+        let mut stream = stream.unwrap();
+        let lines: Vec<String> = BufReader::new(&stream).lines().map_while(|l| l.ok().filter(|l| !l.is_empty())).collect();
+        let (status, extra, body) = match lines[0].split(' ').nth(1).unwrap() {
+            "/releases/latest" => ("302 Found", format!("Location: {here}/tag/v0.10.0\r\n"), vec![]),
+            "/releases/download/v0.10.0/Cortex.exe" => ("302 Found", format!("Location: {here}/archivo\r\n"), vec![]),
+            "/releases/archivo" => ("200 OK", String::new(), content.to_vec()),
+            "/releases/download/v0.10.0/Cortex.exe.sha256" => ("200 OK", String::new(), format!("{sum}  Cortex.exe\n").into_bytes()),
+            _ => ("404 Not Found", String::new(), vec![]),
+        };
+        let _ = stream.write_all(format!("HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+        let _ = stream.write_all(&body);
+    });
+    base
+}
+const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+#[test]
+fn avisa_solo_de_versiones_posteriores() {
+    let base = releases(b"", String::new());
+    assert_eq!(update::available(&base, "0.9.9").unwrap().as_deref(), Some("0.10.0"));
+    assert_eq!(update::available(&base, "0.10.0").unwrap(), None);
+    assert_eq!(update::available(&base, "1.0.0").unwrap(), None);
+}
+#[test]
+fn se_actualiza_aunque_el_programa_este_abierto() {
+    let folder = std::env::temp_dir().join(format!("cortex-prueba-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let exe = folder.join("Cortex.exe");
+    // Un programa de verdad en marcha: Windows bloquea su archivo como hará con Cortex.
+    std::fs::copy("C:/Windows/System32/PING.EXE", &exe).unwrap();
+    let mut running = std::process::Command::new(&exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    assert!(std::fs::write(&exe, b"x").is_err(), "el archivo debería estar bloqueado");
+    let original = std::fs::metadata(&exe).unwrap().len();
+    let no = Default::default();
+
+    // Una descarga dañada o cancelada no toca nada.
+    assert!(update::install(&releases(b"hola", HELLO.into()), "0.10.0", &exe, &no, |_| {}).unwrap_err().contains("dañada"));
+    assert_eq!(update::install(&releases(b"hello", HELLO.into()), "0.10.0", &exe, &true.into(), |_| {}).unwrap_err(), ffmpeg::CANCELLED);
+    assert_eq!(std::fs::metadata(&exe).unwrap().len(), original);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+
+    update::install(&releases(b"hello", HELLO.into()), "0.10.0", &exe, &no, |_| {}).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"hello");
+    running.kill().unwrap();
+    running.wait().unwrap();
+    update::clean(&exe);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "queda la versión anterior");
+    std::fs::remove_dir_all(&folder).unwrap();
 }

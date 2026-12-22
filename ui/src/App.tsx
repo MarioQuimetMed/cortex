@@ -19,7 +19,7 @@ import { Player } from './player';
 
 type Theme = 'system' | 'light' | 'dark';
 interface Work { step: string; progress: number; stopping?: boolean }
-interface Notice { kind: 'error' | 'done'; text: string; path?: string; video?: boolean }
+interface Notice { kind: 'error' | 'done'; text: string; path?: string; video?: boolean; update?: boolean }
 
 const EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi'];
 const TOOLS: { id: Tool; label: string; key: string; icon: typeof Scissors }[] = [
@@ -131,13 +131,37 @@ export function App() {
     refresh();
   }, [reset, refresh]);
 
+  // Actualizaciones
+  const [update, setUpdate] = useState<string | null>(null);
+  const offer = (version: string): Notice => ({ kind: 'done', text: `Ya está disponible Cortex ${version}.`, update: true });
+  const findUpdate = async () => {
+    try {
+      const found = await api.checkUpdate();
+      setUpdate(found);
+      setNotice(found ? offer(found) : { kind: 'done', text: `Tienes la última versión, la ${info?.version}.` });
+    } catch (e) { fail(e); }
+  };
+  const installUpdate = async () => {
+    // Lo último que se editó puede no haberse guardado todavía.
+    if (project && doc) { try { await api.save(project.id, doc.words, doc.settings); } catch (e) { return fail(e); } }
+    await run('Descargando la actualización', () => api.installUpdate());
+  };
+
   // Arranque
   useEffect(() => {
     api.info().then((i) => {
       applyAccent(i.accent);
       setInfo(i);
       infoRef.current = i;
+      const before = localStorage.getItem('version');
+      localStorage.setItem('version', i.version);
+      if (before && before !== i.version) setNotice({ kind: 'done', text: `Cortex se actualizó a la versión ${i.version}.` });
       if (i.pending) void create(i.pending);
+      // En segundo plano y sin quejarse: sin internet Cortex funciona igual.
+      api.checkUpdate().then((found) => {
+        setUpdate(found);
+        if (found) setNotice((n) => n ?? offer(found));
+      }, () => {});
     }, fail).finally(() => requestAnimationFrame(() => void api.show()));
     refresh();
     const stops = [
@@ -255,6 +279,9 @@ export function App() {
       items: await Promise.all([
         choice('system', 'Tema de Windows'), choice('light', 'Tema claro'), choice('dark', 'Tema oscuro'),
         PredefinedMenuItem.new({ item: 'Separator' }),
+        update
+          ? MenuItem.new({ text: `Actualizar a Cortex ${update}`, enabled: !work, action: () => void installUpdate() })
+          : MenuItem.new({ text: 'Buscar actualizaciones', action: () => void findUpdate() }),
         MenuItem.new({ text: 'Acerca de Cortex', action: async () => { await message(`Cortex ${info?.version}\n\n${await api.licenses()}`, { title: 'Acerca de Cortex' }); } }),
       ]),
     });
@@ -330,7 +357,7 @@ export function App() {
         </header>
       )}
 
-      {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
+      {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} onUpdate={work ? undefined : () => void installUpdate()} />}
 
       {busyScreen ? (
         <main className="busy" aria-live="polite">
@@ -390,12 +417,13 @@ export function App() {
   );
 }
 
-function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => void }) {
+function NoticeBar({ notice, onClose, onUpdate }: { notice: Notice; onClose: () => void; onUpdate?: () => void }) {
   return (
     <div className="notice" role={notice.kind === 'error' ? 'alert' : 'status'}>
       {notice.kind === 'error' ? <CircleAlert /> : <CircleCheck />}
       <span>{notice.text}</span>
       {notice.path && <button onClick={() => void api.reveal(notice.path!)}>Mostrar en la carpeta</button>}
+      {notice.update && onUpdate && <button onClick={onUpdate}>Actualizar y reiniciar</button>}
       <button className="icon" onClick={onClose} aria-label="Cerrar aviso" title="Cerrar"><X /></button>
     </div>
   );

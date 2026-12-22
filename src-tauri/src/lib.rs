@@ -10,5 +10,6 @@ pub mod repeats;
 pub mod sfx;
 pub mod speech;
 pub mod timeline;
+pub mod update;
 pub mod voice;
 pub mod whisper;

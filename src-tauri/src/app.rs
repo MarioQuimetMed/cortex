@@ -1,5 +1,5 @@
 //! Puente entre la ventana y el motor.
-use crate::{capcut, ffmpeg, fillers, fonts, gpu, model::*, render, repeats, sfx, speech, timeline, voice, whisper};
+use crate::{capcut, ffmpeg, fillers, fonts, gpu, model::*, render, repeats, sfx, speech, timeline, update, voice, whisper};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -430,6 +430,37 @@ async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, setti
     .await
 }
 
+/// Número de la versión nueva, si la hay.
+#[tauri::command]
+async fn check_update() -> Result<Option<String>> {
+    if cfg!(debug_assertions) {
+        return Ok(None); // en desarrollo no hay ejecutable que sustituir
+    }
+    background(|| update::available(update::RELEASES, env!("CARGO_PKG_VERSION"))).await
+}
+
+/// Instala la versión nueva y reinicia Cortex.
+#[tauri::command]
+async fn install_update(app: AppHandle, state: AppState<'_>) -> Result<()> {
+    let shared = state.inner().clone();
+    let turn = Turn::take(&shared)?;
+    background(move || {
+        let _turn = turn;
+        let latest = update::available(update::RELEASES, env!("CARGO_PKG_VERSION"))?.ok_or("Ya tienes la última versión.")?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut shown = -1.0;
+        update::install(update::RELEASES, &latest, &exe, &shared.cancel, |p| {
+            if p - shown >= 0.005 || p >= 1.0 {
+                shown = p;
+                report(&app, "Descargando la actualización", p);
+            }
+        })?;
+        app.request_restart();
+        Ok(())
+    })
+    .await
+}
+
 /// Muestra un archivo o carpeta en el Explorador.
 #[tauri::command]
 fn reveal(path: PathBuf) -> Result<()> {
@@ -482,9 +513,13 @@ pub fn run() {
         )
         .plugin(tauri_plugin_dialog::init())
         .manage(shared)
+        .setup(|_| {
+            std::thread::spawn(|| std::env::current_exe().map(|exe| update::clean(&exe)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
-            prepare_voice, mark_fillers, auto_highlight, download_model, cancel, export_capcut, export_mp4, reveal, licenses
+            prepare_voice, mark_fillers, auto_highlight, download_model, cancel, export_capcut, export_mp4, check_update, install_update, reveal, licenses
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Cortex");

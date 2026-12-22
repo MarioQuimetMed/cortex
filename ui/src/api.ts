@@ -50,6 +50,10 @@ export const api = {
   cancel: () => invoke('cancel'),
   exportCapcut: (words: Word[], settings: Settings) => invoke<Exported>('export_capcut', { words, settings }),
   exportMp4: (words: Word[], settings: Settings, output: string) => invoke<Exported>('export_mp4', { words, settings, output }),
+  /** Número de la versión nueva o `null`. */
+  checkUpdate: () => invoke<string | null>('check_update'),
+  /** Si va bien no vuelve: Cortex se reinicia. */
+  installUpdate: () => invoke('install_update'),
   reveal: (path: string) => invoke('reveal', { path }),
   licenses: () => invoke<string>('licenses'),
 };

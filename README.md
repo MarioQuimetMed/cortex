@@ -43,6 +43,7 @@ git push origin v0.3.0
 | `src-tauri/src/whisper.rs` | Descarga el modelo y transcribe |
 | `src-tauri/src/gpu.rs` | Elige la tarjeta gráfica para transcribir y para el video |
 | `src-tauri/src/fillers.rs` | Encuentra muletillas y titubeos |
+| `src-tauri/src/update.rs` | Busca e instala la última versión publicada |
 | `src-tauri/src/repeats.rs` | Encuentra tomas repetidas y conserva la última |
 | `src-tauri/src/timeline.rs` | Cortes, subtítulos y destacados |
 | `src-tauri/src/capcut.rs` | Proyecto editable de CapCut |
