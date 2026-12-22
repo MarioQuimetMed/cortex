@@ -1,5 +1,5 @@
 //! Cortes, subtítulos y destacados. Es la única implementación: la interfaz la consulta en cada cambio.
-use crate::model::*;
+use crate::{captions, model::*};
 
 struct PaceRule {
     min_silence: f64,
@@ -55,7 +55,8 @@ fn removed_spans(words: &[Word], speech: &[Interval], duration: f64) -> Vec<Inte
     spans
 }
 
-pub fn build_clips(words: &[Word], speech: &[Interval], duration: f64, fps: f64, pace: Pace) -> Vec<Clip> {
+/// Lo que se conserva del original según las palabras y los silencios.
+fn kept(words: &[Word], speech: &[Interval], duration: f64, pace: Pace) -> Vec<Interval> {
     let mut ranges: Vec<Interval> = vec![];
     match rule(pace).filter(|_| !speech.is_empty()) {
         None => ranges.push(Interval { start: 0.0, end: duration }),
@@ -84,20 +85,60 @@ pub fn build_clips(words: &[Word], speech: &[Interval], duration: f64, fps: f64,
             .filter(|r| r.end > r.start)
             .collect();
     }
+    ranges
+}
+
+/// Secciones listas para usar: si no hay ninguna, el video entero.
+pub fn sections(edits: &[Section], duration: f64) -> Vec<Section> {
+    let mut sections: Vec<Section> = edits.iter().copied().filter(|s| s.end > s.start).collect();
+    match sections.iter_mut().max_by(|a, b| a.end.total_cmp(&b.end)) {
+        Some(last) => last.end = last.end.max(duration),
+        None => sections.push(Section { end: duration, ..Default::default() }),
+    }
+    sections
+}
+
+/// Coloca lo que se conserva en el orden de las secciones.
+fn arrange(ranges: &[Interval], sections: &[Section], duration: f64, fps: f64) -> Vec<Clip> {
     // Los cortes caen en fotogramas exactos: ni CapCut ni el MP4 dejan huecos.
     let last_frame = (duration * fps + 1e-6).floor();
     let mut frames = 0.0;
     let mut clips = vec![];
-    for r in ranges {
-        let a = (r.start * fps).round();
-        let b = (r.end * fps).round().min(last_frame);
-        if b - a < 3.0 {
-            continue;
+    for (section, s) in sections.iter().enumerate().filter(|(_, s)| !s.removed) {
+        for r in ranges {
+            let a = (r.start.max(s.start) * fps).round();
+            let b = (r.end.min(s.end) * fps).round().min(last_frame);
+            if b - a < 3.0 {
+                continue;
+            }
+            clips.push(Clip { source: Interval { start: a / fps, end: b / fps }, at: frames / fps, section, turn: s.turn % 360, scale: 1.0 });
+            frames += b - a;
         }
-        clips.push(Clip { source: Interval { start: a / fps, end: b / fps }, at: frames / fps });
-        frames += b - a;
     }
     clips
+}
+
+pub fn build_clips(words: &[Word], speech: &[Interval], duration: f64, fps: f64, pace: Pace) -> Vec<Clip> {
+    arrange(&kept(words, speech, duration, pace), &sections(&[], duration), duration, fps)
+}
+
+/// Ajusta cada clip al cuadro final y devuelve su tamaño: se pone de lado si casi todo el video está girado.
+fn frame(clips: &mut [Clip], sections: &[Section], media: &Media) -> [u32; 2] {
+    let (w, h) = (media.width & !1, media.height & !1);
+    let sideways = |turn: u16| turn % 180 == 90;
+    let length = |c: &Clip| c.source.end - c.source.start;
+    let turned: f64 = clips.iter().filter(|c| sideways(c.turn)).map(length).sum();
+    let canvas = if turned > clips.iter().map(length).sum::<f64>() / 2.0 { [h, w] } else { [w, h] };
+    for c in clips {
+        let s = &sections[c.section];
+        let (mut across, mut down) = (w as f64 * s.area[0].clamp(0.05, 1.0), h as f64 * s.area[1].clamp(0.05, 1.0));
+        if sideways(c.turn) {
+            std::mem::swap(&mut across, &mut down);
+        }
+        let fit = (canvas[0] as f64 / across).min(canvas[1] as f64 / down);
+        c.scale = fit * s.zoom.clamp(0.2, 8.0);
+    }
+    canvas
 }
 
 pub fn total_duration(clips: &[Clip]) -> f64 {
@@ -121,15 +162,20 @@ pub fn ends_sentence(text: &str) -> bool {
     text.ends_with(['.', '?', '!', '…'])
 }
 
-pub fn build_captions(words: &[Word], clips: &[Clip], style: &Style) -> Vec<Caption> {
-    if clips.is_empty() {
-        return vec![];
-    }
-    let mut groups: Vec<Vec<&Word>> = vec![];
-    for w in words.iter().filter(|w| w.cut.is_none() && !w.text.trim().is_empty()) {
-        match groups.last_mut() {
-            Some(g) if g.len() < style.max_words.max(1) && g[0].phrase == w.phrase && !ends_sentence(&g[g.len() - 1].text) => g.push(w),
-            _ => groups.push(vec![w]),
+pub fn build_captions(words: &[Word], clips: &[Clip], sections: &[Section], style: &Style) -> Vec<Caption> {
+    let last = sections.iter().fold(0.0, |m: f64, s| m.max(s.end));
+    let mut groups: Vec<Vec<(usize, &Word)>> = vec![];
+    let own: Vec<Vec<Clip>> = (0..sections.len()).map(|i| clips.iter().filter(|c| c.section == i).copied().collect()).collect();
+    for (index, s) in sections.iter().enumerate().filter(|(i, _)| !own[*i].is_empty()) {
+        let inside = |w: &&Word| {
+            let middle = (w.start + w.end) / 2.0;
+            middle >= s.start && (middle < s.end || s.end == last)
+        };
+        for w in words.iter().filter(|w| w.cut.is_none() && !w.text.trim().is_empty()).filter(inside) {
+            match groups.last_mut() {
+                Some(g) if g.len() < style.max_words.max(1) && follows(g[g.len() - 1], (index, w), sections) => g.push((index, w)),
+                _ => groups.push(vec![(index, w)]),
+            }
         }
     }
     let mut cursor = 0.0f64;
@@ -138,17 +184,19 @@ pub fn build_captions(words: &[Word], clips: &[Clip], style: &Style) -> Vec<Capt
         .map(|group| {
             let words: Vec<CaptionWord> = group
                 .iter()
-                .map(|w| {
-                    cursor = cursor.max(to_timeline(w.start, clips));
+                .map(|(section, w)| {
+                    cursor = cursor.max(to_timeline(w.start, &own[*section]));
                     CaptionWord {
                         text: if style.uppercase { w.text.to_uppercase() } else { w.text.clone() },
                         highlight: w.highlight,
                         start: cursor,
+                        ..Default::default()
                     }
                 })
                 .collect();
-            let end = cursor.max(to_timeline(group[group.len() - 1].end, clips));
-            Caption { start: words[0].start, end, words }
+            let (section, w) = group[group.len() - 1];
+            let end = cursor.max(to_timeline(w.end, &own[section]));
+            Caption { start: words[0].start, end, words, x: 0.0, y: 0.0 }
         })
         .collect();
     let total = total_duration(clips);
@@ -156,9 +204,18 @@ pub fn build_captions(words: &[Word], clips: &[Clip], style: &Style) -> Vec<Capt
         let limit = captions.get(i + 1).map_or(total, |c| c.start);
         let c = &mut captions[i];
         c.end = limit.min((c.end + 0.25).max(c.start + 0.3));
+        for w in 0..c.words.len() {
+            c.words[w].end = c.words.get(w + 1).map_or(c.end, |next| next.start);
+        }
     }
     captions.retain(|c| c.end - c.start > 0.03);
     captions
+}
+
+/// Si dos palabras pueden ir en el mismo subtítulo: misma frase, y sin otra sección en medio.
+fn follows(before: (usize, &Word), next: (usize, &Word), sections: &[Section]) -> bool {
+    let together = before.0 == next.0 || (before.0 + 1 == next.0 && (sections[before.0].end - sections[next.0].start).abs() < 1e-6);
+    together && before.1.phrase == next.1.phrase && !ends_sentence(&before.1.text)
 }
 
 /// Momentos del montaje en los que aparece una palabra destacada.
@@ -172,11 +229,15 @@ pub fn highlight_times(captions: &[Caption]) -> Vec<f64> {
     times
 }
 
-pub fn build_montage(words: &[Word], speech: &[Interval], media: &Media, settings: &Settings) -> Montage {
-    let clips = build_clips(words, speech, media.duration, media.fps, settings.pace);
-    let captions = build_captions(words, &clips, &settings.style);
+pub fn build_montage(words: &[Word], speech: &[Interval], media: &Media, settings: &Settings, edits: &[Section]) -> Montage {
+    let sections = sections(edits, media.duration);
+    let mut clips = arrange(&kept(words, speech, media.duration, settings.pace), &sections, media.duration, media.fps);
+    let canvas = frame(&mut clips, &sections, media);
+    let mut captions = build_captions(words, &clips, &sections, &settings.style);
+    captions::place(&mut captions, canvas, &settings.style);
     let sounds = if settings.sfx == "none" { vec![] } else { highlight_times(&captions) };
     Montage {
+        canvas,
         duration: total_duration(&clips),
         captions: if settings.subtitles { captions } else { vec![] },
         clips,

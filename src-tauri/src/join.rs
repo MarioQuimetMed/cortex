@@ -12,6 +12,12 @@ use std::{
 
 pub const MOST: usize = 100;
 
+/// En qué segundo empieza cada video y qué parte del ancho y del alto del cuadro ocupa.
+pub struct Joined {
+    pub starts: Vec<f64>,
+    pub areas: Vec<[f64; 2]>,
+}
+
 /// Formato común: el tamaño mayor entre los que tienen la orientación del primero, y la velocidad más alta hasta 60.
 struct Frame {
     width: u32,
@@ -43,11 +49,11 @@ fn rate(fps: f64) -> String {
     if (fps - base * 1000.0 / 1001.0).abs() < 0.001 { format!("{base}*1000/1001") } else { format!("{fps}") }
 }
 
-/// Une `files` en `output` y devuelve en qué segundo empieza cada uno. `work` es una carpeta para archivos temporales.
+/// Une `files` en `output`. `work` es una carpeta para archivos temporales.
 /// El avance llega como número de video (desde 0) y avance total de 0 a 1.
 pub fn join(
     files: &[PathBuf], work: &Path, output: &Path, cancel: &AtomicBool, mut progress: impl FnMut(usize, f64),
-) -> Result<Vec<f64>> {
+) -> Result<Joined> {
     let clips = files
         .iter()
         .map(|f| ffmpeg::probe(f).map_err(|e| format!("No se pudo leer «{}»: {e}", name(f))))
@@ -69,7 +75,7 @@ fn name(file: &Path) -> String {
 fn encode(
     files: &[PathBuf], clips: &[Probe], work: &Path, output: &Path, encoder: &gpu::Encoder, cancel: &AtomicBool,
     progress: &mut impl FnMut(usize, f64),
-) -> Result<Vec<f64>> {
+) -> Result<Joined> {
     let frame = common(clips);
     let total: f64 = clips.iter().map(|c| c.full).sum();
     let (mut starts, mut at, mut list) = (vec![], 0.0, String::new());
@@ -96,7 +102,12 @@ fn encode(
     }
     c.args(["-movflags", "+faststart"]).arg(output);
     ffmpeg::run(c, at, cancel, |p| progress(files.len() - 1, 0.95 + 0.05 * p))?;
-    Ok(starts)
+    let areas = clips.iter().map(|c| {
+        let across = c.media.width as f64 / frame.width as f64;
+        let down = c.media.height as f64 / frame.height as f64;
+        [across, down].map(|v| v / across.max(down))
+    }).collect();
+    Ok(Joined { starts, areas })
 }
 
 /// Pasa un video al formato común. Lo que no llena el cuadro lleva bandas negras: no se recorta nada.

@@ -1,6 +1,6 @@
 import type { Clip, Montage } from './api';
 
-const EMPTY: Montage = { clips: [], captions: [], sounds: [], duration: 0, fontScale: 0.06 };
+export const EMPTY: Montage = { canvas: [16, 9], clips: [], captions: [], sounds: [], duration: 0 };
 
 /** Milisegundos sin avanzar para darlo por colgado. */
 const STALLED = 4000;
@@ -8,12 +8,14 @@ const STALLED = 4000;
 const RETRIES = [200, 1000, 3000];
 
 /**
- * Reproduce el montaje sobre el video original saltando los cortes. Vive fuera de React:
+ * Reproduce el montaje sobre el video original: salta los cortes y sigue el orden de las secciones. Vive fuera de React:
  * avanza en cada fotograma y solo avisa a quien necesita dibujar.
  */
 export class Player {
   video: HTMLVideoElement | null = null;
-  montage: Montage = EMPTY;
+  private current: Montage = EMPTY;
+  /** Clip que suena o, si se está parado en un corte, el que sonaría después. */
+  private index = 0;
   sound: { url: string; volume: number } | null = null;
   private listeners = new Set<() => void>();
   private last = 0;
@@ -34,6 +36,7 @@ export class Player {
     this.rescues = [];
     this.resume = null;
     clearTimeout(this.retry);
+    this.locate();
     if (!video) return;
     const tick = () => {
       if (!video.paused) this.advance();
@@ -52,17 +55,34 @@ export class Player {
   /** Antes de cambiar el archivo del video: al cargar el nuevo seguirá en el mismo punto. */
   keep = () => { if (this.video) this.resume ??= this.video.currentTime; };
 
+  get montage() { return this.current; }
+  set montage(montage: Montage) {
+    this.current = montage;
+    this.locate();
+  }
+  get clip(): Clip | undefined { return this.current.clips[this.index]; }
+
+  /** El instante del original no basta para saber el clip mientras suena: donde acaba uno puede empezar otro que va en otro sitio. */
+  private locate() {
+    const { time } = this;
+    const { clips } = this.current;
+    let found = clips.findIndex((c) => time >= c.source.start - 0.01 && time < c.source.end - 0.01);
+    if (found < 0) {
+      let next = Infinity;
+      clips.forEach(({ source }, i) => { if (source.start > time && source.start < next) { next = source.start; found = i; } });
+    }
+    this.index = found < 0 ? clips.length : found;
+  }
+
   get time() { return this.resume ?? this.video?.currentTime ?? 0; }
   get paused() { return this.video?.paused ?? true; }
 
   /** Instante dentro del montaje, sin contar lo cortado. */
   get position() {
-    const clip = this.next(this.time);
-    return clip ? clip.at + Math.max(0, this.time - clip.source.start) : this.montage.duration;
-  }
-
-  private next(time: number): Clip | undefined {
-    return this.montage.clips.find((c) => time < c.source.end - 0.01);
+    const { clip } = this;
+    if (!clip) return this.montage.duration;
+    const { start, end } = clip.source;
+    return clip.at + Math.max(0, Math.min(end - start, this.time - start));
   }
 
   /** Detecta que debería avanzar y no avanza: el decodificador puede colgarse sin avisar. */
@@ -93,7 +113,13 @@ export class Player {
   /** El video terminó de recargarse: sigue donde estaba. */
   loaded = () => {
     const { video } = this;
-    if (!video || this.resume === null) return;
+    if (!video) return;
+    if (this.resume === null) {
+      // Recién abierto: se empieza por lo primero que se verá, que puede no ser el principio del original.
+      this.index = 0;
+      video.currentTime = this.clip?.source.start ?? 0;
+      return;
+    }
     video.currentTime = this.resume;
     this.resume = null;
     if (this.wanted) this.play(video);
@@ -108,9 +134,10 @@ export class Player {
   private advance() {
     const { video } = this;
     if (!video || video.seeking) return;
-    const clip = this.next(video.currentTime);
+    if (this.clip && video.currentTime >= this.clip.source.end - 0.01) this.index++;
+    const { clip } = this;
     if (!clip) this.pause(video);
-    else if (video.currentTime < clip.source.start - 0.03) video.currentTime = clip.source.start;
+    else if (video.currentTime < clip.source.start - 0.03 || video.currentTime > clip.source.end) video.currentTime = clip.source.start;
     const now = this.position;
     if (now > this.last && now - this.last < 0.4 && this.montage.sounds.some((t) => t > this.last && t <= now)) this.playSound();
     this.last = now;
@@ -142,7 +169,12 @@ export class Player {
       return;
     }
     if (!video.paused) return this.pause(video);
-    if (!this.next(video.currentTime + 0.05)) video.currentTime = this.montage.clips[0]?.source.start ?? 0;
+    const { clip } = this;
+    const last = this.index >= this.montage.clips.length - 1;
+    if (!clip || (last && video.currentTime > clip.source.end - 0.05)) {
+      this.index = 0;
+      video.currentTime = this.clip?.source.start ?? 0;
+    }
     this.play(video);
   };
 
@@ -150,6 +182,7 @@ export class Player {
     if (!this.video) return;
     if (this.resume !== null) this.resume = Math.max(0, time);
     this.video.currentTime = Math.max(0, time);
+    this.locate();
     this.notify();
   };
 }

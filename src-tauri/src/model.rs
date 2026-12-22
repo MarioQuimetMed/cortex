@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Interval {
     pub start: f64,
     pub end: f64,
@@ -46,7 +46,7 @@ pub enum Denoise {
     Strong,
 }
 
-/// Cómo entra cada subtítulo.
+/// Cómo entra o sale cada subtítulo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Animation {
@@ -59,13 +59,38 @@ pub enum Animation {
     Up,
     Down,
     Fade,
+    /// Llega desde más grande.
+    Zoom,
+    /// Crece desde pequeño.
+    Grow,
+    Tilt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Easing {
+    Smooth,
+    Bounce,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    Line,
+    /// La palabra destacada, grande y sola en su línea.
+    Stack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reveal {
+    All,
+    /// Cada palabra aparece cuando se dice.
+    Word,
 }
 
 impl Animation {
-    /// Duración máxima de la entrada y cuántos tramos rectos imitan su curva.
-    pub const SECONDS: f64 = 0.28;
-    pub const STEPS: usize = 7;
-
     /// Punto de partida respecto al sitio final, en fracción del ancho y del alto (positivo: derecha y arriba).
     pub fn offset(self, index: usize) -> (f64, f64) {
         match self {
@@ -76,16 +101,6 @@ impl Animation {
             Self::Down => (0.0, 0.07),
             _ => (0.0, 0.0),
         }
-    }
-
-    /// Parte del recorrido que falta: arranca rápido y frena con suavidad. La vista previa usa la misma curva.
-    pub fn remaining(progress: f64) -> f64 {
-        (1.0 - progress).powi(3)
-    }
-
-    /// Duración en un subtítulo concreto: en los muy cortos no debe comerse la lectura.
-    pub fn seconds(length: f64) -> f64 {
-        Self::SECONDS.min(length * 0.4)
     }
 }
 
@@ -119,6 +134,32 @@ pub struct Style {
     #[serde(alias = "animate", deserialize_with = "animation")]
     pub animation: Animation,
     pub max_words: usize,
+    /// De -1 (izquierda) a 1 (derecha).
+    pub position_x: f64,
+    pub layout: Layout,
+    pub reveal: Reveal,
+    /// Fuente de las palabras destacadas; vacía para usar la misma.
+    pub highlight_font: String,
+    pub highlight_scale: f64,
+    /// Entrada propia de las palabras destacadas; `None` para usar la misma.
+    pub highlight_animation: Option<Animation>,
+    pub exit: Animation,
+    pub easing: Easing,
+    /// Segundos de la entrada y de la salida.
+    pub duration: f64,
+    /// Cuánto se mueve: 1 es lo normal.
+    pub distance: f64,
+    /// Desenfoque mientras se mueve, de 0 a 1.
+    pub blur: f64,
+    /// Brillo de neón de lo destacado, de 0 a 1.
+    pub glow: f64,
+    pub glow_color: String,
+    /// Grosor del borde: 1 es lo normal.
+    pub stroke: f64,
+    /// Separación entre líneas: 1 es lo normal.
+    pub spacing: f64,
+    /// Colorea cada palabra mientras se dice.
+    pub karaoke: bool,
 }
 
 impl Default for Style {
@@ -133,6 +174,22 @@ impl Default for Style {
             uppercase: false,
             animation: Animation::Pop,
             max_words: 3,
+            position_x: 0.0,
+            layout: Layout::Line,
+            reveal: Reveal::All,
+            highlight_font: String::new(),
+            highlight_scale: 1.15,
+            highlight_animation: None,
+            exit: Animation::None,
+            easing: Easing::Smooth,
+            duration: 0.28,
+            distance: 1.0,
+            blur: 0.0,
+            glow: 0.0,
+            glow_color: "#1e7bff".into(),
+            stroke: 1.0,
+            spacing: 1.0,
+            karaoke: false,
         }
     }
 }
@@ -169,18 +226,55 @@ pub struct Media {
     pub hdr: bool,
 }
 
+/// Parte del video original que se trata por separado. Van en el orden en que se verán y, juntas, cubren todo el video.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Section {
+    pub start: f64,
+    pub end: f64,
+    /// Giro en grados, en el sentido del reloj: 0, 90, 180 o 270.
+    pub turn: u16,
+    pub zoom: f64,
+    pub removed: bool,
+    /// Parte del ancho y del alto que ocupa la imagen; el resto son las bandas negras de una unión.
+    pub area: [f64; 2],
+}
+
+impl Default for Section {
+    fn default() -> Self {
+        Self { start: 0.0, end: 0.0, turn: 0, zoom: 1.0, removed: false, area: [1.0, 1.0] }
+    }
+}
+
 /// Trozo del video original que se conserva y su lugar en el montaje.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct Clip {
     pub source: Interval,
     pub at: f64,
+    /// Número de la sección a la que pertenece.
+    pub section: usize,
+    pub turn: u16,
+    /// Puntos del cuadro final por cada punto del original.
+    pub scale: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+impl Default for Clip {
+    fn default() -> Self {
+        Self { source: Interval::default(), at: 0.0, section: 0, turn: 0, scale: 1.0 }
+    }
+}
+
+/// Palabra de un subtítulo. El centro y el tamaño van en puntos del cuadro final.
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct CaptionWord {
     pub text: String,
     pub highlight: bool,
     pub start: f64,
+    /// Hasta que empieza la siguiente.
+    pub end: f64,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -188,11 +282,15 @@ pub struct Caption {
     pub start: f64,
     pub end: f64,
     pub words: Vec<CaptionWord>,
+    pub x: f64,
+    pub y: f64,
 }
 
 /// Todo lo que se deduce de las palabras y los ajustes.
 #[derive(Clone, Debug, Serialize)]
 pub struct Montage {
+    /// Ancho y alto del resultado.
+    pub canvas: [u32; 2],
     pub clips: Vec<Clip>,
     pub captions: Vec<Caption>,
     pub sounds: Vec<f64>,
@@ -222,4 +320,7 @@ pub struct Project {
     pub words: Vec<Word>,
     pub peaks: Vec<f32>,
     pub settings: Settings,
+    /// Secciones cortadas, movidas o giradas; vacío si no se ha tocado nada.
+    #[serde(default)]
+    pub edits: Vec<Section>,
 }

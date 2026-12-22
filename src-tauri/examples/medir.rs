@@ -1,5 +1,5 @@
 //! Recorre el motor completo con un video real: cargo run --release --example medir -- video.mp4 [salida.mp4]
-use cortex_lib::{ffmpeg, fillers, fonts, gpu, model::*, render, repeats, speech, timeline, whisper};
+use cortex_lib::{ffmpeg, fillers, gpu, model::*, render, repeats, speech, timeline, whisper};
 use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
 
 fn main() -> Result<()> {
@@ -24,12 +24,12 @@ fn main() -> Result<()> {
     for w in &words {
         print!("{}{:.2}-{:.2} {}  ", if w.cut.is_some() { "~" } else { "" }, w.start, w.end, w.text);
     }
-    let montage = timeline::build_montage(&words, &found, &probe.media, &Settings::default());
+    let montage = timeline::build_montage(&words, &found, &probe.media, &Settings::default(), &[]);
     println!("\nclips: {:?}", montage.clips.iter().map(|c| format!("{:.2}-{:.2}", c.source.start, c.source.end)).collect::<Vec<_>>());
     println!("montaje: {:.2} s", montage.duration);
     if let Some(output) = args.get(2) {
         let t = Instant::now();
-        let job = render::Job { source: file, voice: None, media: &probe.media, montage: &montage, settings: &Settings::default(), font: fonts::find("arial-black"), output: Path::new(output) };
+        let job = render::Job { source: file, voice: None, media: &probe.media, montage: &montage, settings: &Settings::default(), output: Path::new(output) };
         render::export(&job, &std::env::temp_dir().join("cortex-medir"), &go, |_| {})?;
         println!("MP4 en {:.1?} con {}", t.elapsed(), gpu::encoder().name);
     }

@@ -12,7 +12,7 @@ pub struct Font {
     file: &'static str,
 }
 
-const FONTS: [Font; 8] = [
+const FONTS: [Font; 12] = [
     Font { id: "arial-black", label: "Arial Black", css: "Arial Black", weight: 900, file: "ariblk.ttf" },
     Font { id: "impact", label: "Impact", css: "Impact", weight: 400, file: "impact.ttf" },
     Font { id: "segoe-black", label: "Segoe UI Black", css: "Segoe UI Black", weight: 900, file: "seguibl.ttf" },
@@ -20,6 +20,10 @@ const FONTS: [Font; 8] = [
     Font { id: "trebuchet", label: "Trebuchet", css: "Trebuchet MS", weight: 700, file: "trebucbd.ttf" },
     Font { id: "bahnschrift", label: "Bahnschrift", css: "Bahnschrift", weight: 400, file: "bahnschrift.ttf" },
     Font { id: "georgia", label: "Georgia", css: "Georgia", weight: 700, file: "georgiab.ttf" },
+    Font { id: "arial", label: "Arial", css: "Arial", weight: 400, file: "arial.ttf" },
+    Font { id: "arial-bold", label: "Arial negrita", css: "Arial", weight: 700, file: "arialbd.ttf" },
+    Font { id: "segoe", label: "Segoe UI", css: "Segoe UI", weight: 400, file: "segoeui.ttf" },
+    Font { id: "segoe-bold", label: "Segoe UI negrita", css: "Segoe UI", weight: 700, file: "segoeuib.ttf" },
     Font { id: "comic", label: "Comic Sans", css: "Comic Sans MS", weight: 700, file: "comicbd.ttf" },
 ];
 

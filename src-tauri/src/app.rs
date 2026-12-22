@@ -223,11 +223,11 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], langua
     let cancel = &shared.cancel;
     let folder = project_dir(id)?;
     report(app, if files.len() > 1 { "Leyendo los videos" } else { "Leyendo el video" }, 0.0);
-    let (mut source, mut starts) = (files[0].clone(), vec![0.0]);
+    let (mut source, mut joined) = (files[0].clone(), join::Joined { starts: vec![0.0], areas: vec![[1.0, 1.0]] });
     if files.len() > 1 {
         let first: String = source.file_stem().unwrap_or_default().to_string_lossy().chars().take(60).collect();
         source = folder.join(format!("{first} (+{}).mp4", files.len() - 1));
-        starts = join::join(files, &folder.join("partes"), &source, cancel, |i, p| {
+        joined = join::join(files, &folder.join("partes"), &source, cancel, |i, p| {
             report(app, &format!("Uniendo los videos ({} de {})", i + 1, files.len()), p * 0.3);
         })?;
     }
@@ -243,13 +243,17 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], langua
     } else {
         None
     };
+    // Cada video unido empieza siendo una sección, para moverlo, girarlo o quitarlo por separado.
+    let edits: Vec<Section> = joined.starts.iter().zip(&joined.areas).enumerate().filter(|_| files.len() > 1).map(|(i, (start, area))| Section {
+        start: *start, end: joined.starts.get(i + 1).copied().unwrap_or(media.duration), area: *area, ..Default::default()
+    }).collect();
     let base = if preview.is_some() || files.len() > 1 { 0.3 } else { 0.02 };
 
     let (mut speech_found, mut words, mut peaks) = (vec![], vec![], vec![]);
     if media.has_audio {
         report(app, "Escuchando el audio", base);
         let pcm = ffmpeg::extract_pcm(source, speech::RATE, 1, ",highpass=f=80")?;
-        speech_found = speech::detect_parts(&pcm, &starts);
+        speech_found = speech::detect_parts(&pcm, &joined.starts);
         peaks = speech::waveform(&pcm, 2400);
         let spans = speech::transcription_spans(&speech_found);
         if !spans.is_empty() {
@@ -279,6 +283,7 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], langua
         words,
         peaks,
         settings: default_settings(),
+        edits,
     })
 }
 
@@ -287,33 +292,20 @@ fn with_current<T>(shared: &Shared, work: impl FnOnce(&mut Project) -> Result<T>
     work(guard.as_mut().ok_or("No hay ningún proyecto abierto.")?)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Computed {
-    #[serde(flatten)]
-    montage: Montage,
-    /// Altura del texto respecto a la del video.
-    font_scale: f64,
+#[tauri::command]
+fn compute(state: AppState, words: Vec<Word>, settings: Settings, edits: Vec<Section>) -> Result<Montage> {
+    with_current(&state, |p| Ok(timeline::build_montage(&words, &p.speech, &p.media, &settings, &edits)))
 }
 
 #[tauri::command]
-fn compute(state: AppState, words: Vec<Word>, settings: Settings) -> Result<Computed> {
-    with_current(&state, |p| {
-        Ok(Computed {
-            montage: timeline::build_montage(&words, &p.speech, &p.media, &settings),
-            font_scale: render::font_scale(&p.media, &settings.style),
-        })
-    })
-}
-
-#[tauri::command]
-fn save_project(state: AppState, id: String, words: Vec<Word>, settings: Settings) -> Result<()> {
+fn save_project(state: AppState, id: String, words: Vec<Word>, settings: Settings, edits: Vec<Section>) -> Result<()> {
     with_current(&state, |p| {
         if p.id != id {
             return Ok(()); // guardado tardío de un proyecto ya cerrado
         }
         p.words = words;
         p.settings = settings;
+        p.edits = edits;
         let _ = fs::write(ffmpeg::data_dir().join("settings.json"), serde_json::to_string(&p.settings).unwrap_or_default());
         save(p)
     })
@@ -374,11 +366,11 @@ fn cancel(state: AppState) {
     state.cancel.store(true, Ordering::SeqCst);
 }
 
-fn prepare(shared: &Shared, words: &[Word], settings: &Settings) -> Result<(Project, Montage)> {
+fn prepare(shared: &Shared, words: &[Word], settings: &Settings, edits: &[Section]) -> Result<(Project, Montage)> {
     let project = with_current(shared, |p| Ok(p.clone()))?;
-    let montage = timeline::build_montage(words, &project.speech, &project.media, settings);
+    let montage = timeline::build_montage(words, &project.speech, &project.media, settings, edits);
     if montage.clips.is_empty() {
-        return Err("No queda nada que exportar. Recupera alguna frase.".into());
+        return Err("No queda nada que exportar. Recupera alguna frase o sección.".into());
     }
     if !Path::new(&project.source).exists() {
         return Err(format!("No se encuentra el video original: {}", project.source));
@@ -387,13 +379,13 @@ fn prepare(shared: &Shared, words: &[Word], settings: &Settings) -> Result<(Proj
 }
 
 #[tauri::command]
-async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings) -> Result<Value> {
+async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings, edits: Vec<Section>) -> Result<Value> {
     let shared = state.inner().clone();
     let turn = Turn::take(&shared)?;
     background(move || {
         let _turn = turn;
         let root = capcut::projects_folder().ok_or("No se encontró CapCut Desktop. Instálalo, ábrelo una vez y vuelve a exportar.")?;
-        let (project, montage) = prepare(&shared, &words, &settings)?;
+        let (project, montage) = prepare(&shared, &words, &settings, &edits)?;
         let sound = sfx::find(&settings.sfx);
         let voice = voice::audio(&project, &settings, &project_dir(&project.id)?, &shared.cancel)?;
         let folder = capcut::write(
@@ -406,7 +398,6 @@ async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings
                 video: Path::new(&project.source),
                 voice: voice.as_deref(),
                 sound: sound.map(|s| (Path::new(""), s)),
-                font: fonts::find(&settings.style.font),
             },
             |path| sound.map_or(Ok(()), |s| sfx::write_wav(path, &sfx::samples(s), 1)),
         )?;
@@ -416,12 +407,12 @@ async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings
 }
 
 #[tauri::command]
-async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, settings: Settings, output: PathBuf) -> Result<Value> {
+async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, settings: Settings, edits: Vec<Section>, output: PathBuf) -> Result<Value> {
     let shared = state.inner().clone();
     let turn = Turn::take(&shared)?;
     background(move || {
         let _turn = turn;
-        let (project, montage) = prepare(&shared, &words, &settings)?;
+        let (project, montage) = prepare(&shared, &words, &settings, &edits)?;
         if Path::new(&project.source) == output {
             return Err("Elige otro nombre: ese es el video original.".into());
         }
@@ -434,7 +425,6 @@ async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, setti
             media: &project.media,
             montage: &montage,
             settings: &settings,
-            font: fonts::find(&settings.style.font),
             output: &output,
         };
         let step = if gpu::encoder().gpu { "Exportando con la tarjeta gráfica" } else { "Exportando con el procesador" };

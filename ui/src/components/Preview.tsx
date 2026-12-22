@@ -1,18 +1,24 @@
 import { Pause, Play } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { clock, fileUrl, type Caption, type Font, type Montage, type Project, type Settings } from '../api';
+import { clock, fileUrl, type Font, type Montage, type Project, type Settings } from '../api';
+import { lit, pose } from '../captions';
 import type { Player } from '../player';
 
-interface Props { project: Project; file: string; settings: Settings; montage: Montage; font?: Font; player: Player; onError: (m: string | null) => void }
+interface Props {
+  project: Project; file: string; settings: Settings; montage: Montage; font?: Font; highlightFont?: Font; player: Player; onError: (m: string | null) => void;
+}
+type Shown = { index: number } | null;
 
-export function Preview({ project, file, settings, montage, font, player, onError }: Props) {
+export function Preview({ project, file, settings, montage, font, highlightFont, player, onError }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const area = useRef<HTMLDivElement>(null);
+  const words = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [paused, setPaused] = useState(true);
-  const [caption, setCaption] = useState<Caption | null>(null);
+  const [shown, setShown] = useState<Shown>(null);
   const time = useRef<HTMLSpanElement>(null);
-  const { width, height } = project.media;
+  const [width, height] = montage.canvas;
+  const { style } = settings;
 
   useEffect(() => { player.attach(video.current); return () => player.attach(null); }, [player]);
 
@@ -27,58 +33,97 @@ export function Preview({ project, file, settings, montage, font, player, onErro
     return () => observer.disconnect();
   }, [width, height]);
 
-  useEffect(() => {
-    const draw = () => {
-      const now = player.position;
-      setCaption(montage.captions.find((c) => now >= c.start && now < c.end) ?? null);
-      if (time.current) time.current.textContent = `${clock(now)} / ${clock(montage.duration)}`;
-    };
-    draw();
-    return player.subscribe(draw);
-  }, [player, montage]);
+  /** Muestra de la animación: momento del montaje en que empezó y a qué hora. */
+  const demo = useRef<{ from: number; to: number; began: number } | null>(null);
+  const draw = useRef(() => {});
+  const { media } = project;
+  const ratio = box.width / width;
+  draw.current = () => {
+    const d = demo.current;
+    const now = d ? Math.min(d.to, d.from + (performance.now() - d.began) / 1000) : player.position;
+    if (time.current) time.current.textContent = `${clock(player.position)} / ${clock(montage.duration)}`;
+    // Cada sección con su giro y su tamaño.
+    const clip = player.clip ?? montage.clips.at(-1);
+    if (video.current) {
+      const turn = clip?.turn ?? 0;
+      video.current.style.transform = `translate(-50%, -50%) rotate(${turn}deg) scale(${clip?.scale ?? 1})`;
+    }
+    const index = montage.captions.findIndex((c) => now >= c.start && now < c.end);
+    setShown((s) => (index < 0 ? null : s?.index === index ? s : { index }));
+    const c = montage.captions[index];
+    const nodes = words.current?.children;
+    if (!c || !nodes || nodes.length !== c.words.length) return;
+    c.words.forEach((w, i) => {
+      const p = pose(style, montage.canvas, c, index, w, now);
+      const el = nodes[i] as HTMLElement;
+      const on = lit(style, w, now);
+      const glow = on ? style.glow : 0;
+      el.style.transform = `translate(${p.x * ratio}px, ${p.y * ratio}px) translate(-50%, -50%) rotate(${p.angle}deg) scale(${p.scale})`;
+      el.style.opacity = String(p.alpha);
+      el.style.filter = p.blur > 0.05 ? `blur(${p.blur * ratio}px)` : '';
+      el.style.color = on ? style.highlightColor : style.color;
+      const size = w.size * ratio * glow;
+      el.style.textShadow = glow ? `0 0 ${size * 0.18}px ${style.glowColor}, 0 0 ${size * 0.5}px ${style.glowColor}` : '';
+    });
+  };
+  // También justo al cambiar de subtítulo: sus palabras nuevas necesitan sitio antes de verse.
+  useLayoutEffect(() => { draw.current(); }, [montage, style, box, shown]);
+  useEffect(() => player.subscribe(() => draw.current()), [player]);
 
-  const { style } = settings;
-  const { animation } = style;
-  // Al elegir una animación se enseña una vez, aunque el video esté en pausa.
-  const [demo, setDemo] = useState(false);
-  const chosen = useRef(animation);
+  // Al cambiar el movimiento se enseña una vez, aunque el video esté en pausa.
+  const motion = [
+    style.animation, style.highlightAnimation, style.exit, style.easing, style.duration, style.distance, style.blur, style.reveal, style.layout, style.karaoke,
+  ].join();
+  const before = useRef(motion);
+  const captions = useRef(montage.captions);
+  captions.current = montage.captions;
   useEffect(() => {
-    if (chosen.current === animation) return;
-    chosen.current = animation;
-    setDemo(true);
-    const timer = setTimeout(() => setDemo(false), 400);
-    return () => clearTimeout(timer);
-  }, [animation]);
-  const entrance = animation === 'alternate' ? (caption && montage.captions.indexOf(caption) % 2 ? 'right' : 'left') : animation;
-  const px = montage.fontScale * box.height;
+    if (before.current === motion) return;
+    before.current = motion;
+    if (!player.paused) return;
+    let frame = 0;
+    // El montaje con el estilo nuevo tarda un instante en llegar.
+    const wait = setTimeout(() => {
+      const near = captions.current.filter((c) => c.end > player.position);
+      const c = near.slice(0, 4).find((n) => n.words.some((w) => w.highlight)) ?? near[0] ?? captions.current.at(-1);
+      if (!c) return;
+      demo.current = { from: c.start, to: c.end - 0.001, began: performance.now() };
+      const tick = () => {
+        const d = demo.current;
+        if (!d) return;
+        if (!player.paused || performance.now() - d.began > (d.to - d.from) * 1000 + 300) demo.current = null;
+        else frame = requestAnimationFrame(tick);
+        draw.current();
+      };
+      tick();
+    }, 120);
+    return () => { clearTimeout(wait); cancelAnimationFrame(frame); demo.current = null; };
+  }, [motion, player]);
+
+  const caption = shown && montage.captions[shown.index];
   return (
     <section className="preview" aria-label="Vista previa">
       <div className="area" ref={area}>
-        <div className="stage" style={box}>
+        <div className="stage" style={box} onClick={player.toggle}>
           <video
-            ref={video} src={fileUrl(file)} preload="auto" playsInline
+            ref={video} src={fileUrl(file)} preload="auto" playsInline style={{ width: media.width * ratio, height: media.height * ratio }}
             onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onSeeked={player.notify} onLoadedData={player.notify}
-            onClick={player.toggle}
             onLoadedMetadata={player.loaded} onPlaying={() => onError(null)}
             onEmptied={() => setPaused(true)}
             onError={() => { if (!player.recover()) onError('El video no se puede reproducir ahora. Pulsa Reproducir para reintentarlo; exportar sigue funcionando.'); }}
           />
           {caption && (
-            <div
-              key={caption.start} className={`caption ${!paused || demo ? entrance : ''}`}
-              style={{
-                top: `${(1 - style.positionY) * 50}%`, fontSize: px, color: style.color,
-                fontFamily: `"${font?.css ?? 'Segoe UI'}"`, fontWeight: font?.weight,
-                '--x': `${box.width * 0.18}px`, '--y': `${box.height * 0.07}px`,
-                '--enter': `${Math.min(0.28, (caption.end - caption.start) * 0.4)}s`,
-                WebkitTextStroke: `${px * 0.14}px ${style.strokeColor}`,
-              } as CSSProperties}
-            >
-              {caption.words.map((w, i) => (
-                <span key={i} style={w.highlight ? { color: style.highlightColor, fontSize: '1.15em' } : undefined}>
-                  {w.text}{i < caption.words.length - 1 ? ' ' : ''}
-                </span>
-              ))}
+            <div ref={words} className="caption" key={shown.index}>
+              {caption.words.map((w, i) => {
+                const face = w.highlight ? highlightFont ?? font : font;
+                const size = w.size * ratio;
+                return (
+                  <span key={i} style={{
+                    fontSize: size, fontFamily: `"${face?.css ?? 'Segoe UI'}"`, fontWeight: face?.weight,
+                    WebkitTextStroke: style.stroke ? `${size * 0.14 * style.stroke}px ${style.strokeColor}` : undefined,
+                  } as CSSProperties}>{w.text}</span>
+                );
+              })}
             </div>
           )}
         </div>

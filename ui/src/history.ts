@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
-import type { Settings, Word } from './api';
+import type { Doc } from './api';
 
-export interface Doc { words: Word[]; settings: Settings }
 interface State { past: Doc[]; doc: Doc | null; future: Doc[] }
 
 const LIMIT = 200;

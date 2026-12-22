@@ -1,4 +1,4 @@
-use cortex_lib::{capcut, ffmpeg, fillers, fonts, join, model::*, render, repeats::*, sfx, speech, timeline::*, update, voice};
+use cortex_lib::{capcut, captions, ffmpeg, fillers, join, model::*, render, repeats::*, sfx, speech, timeline::*, update, voice};
 use std::path::Path;
 
 /// Cada palabra dura 0,3 s y cada frase va seguida de 1 s de silencio.
@@ -76,12 +76,12 @@ fn mas_ritmo_da_montajes_mas_cortos() {
 fn cortarlo_todo_deja_el_montaje_vacio() {
     let (mut words, speech, duration) = script(&["uno dos", "tres"]);
     words.iter_mut().for_each(|w| w.cut = Some(CutReason::Manual));
-    let montage = build_montage(&words, &speech, &media(duration, 30.0), &Settings::default());
+    let montage = build_montage(&words, &speech, &media(duration, 30.0), &Settings::default(), &[]);
     assert!(montage.clips.is_empty() && montage.captions.is_empty());
 }
 #[test]
 fn traduce_tiempos_del_original_al_montaje() {
-    let clip = |a, b, at| Clip { source: Interval { start: a, end: b }, at };
+    let clip = |a, b, at| Clip { source: Interval { start: a, end: b }, at, ..Default::default() };
     let clips = [clip(1.0, 2.0, 0.0), clip(5.0, 6.0, 1.0)];
     assert_eq!(to_timeline(5.5, &clips), 1.5);
     assert_eq!(to_timeline(4.9, &clips), 1.0);
@@ -112,10 +112,10 @@ fn proyecto_de_capcut_coherente() {
     words[2].highlight = true;
     words[6].highlight = true;
     let (media, settings) = (media(duration, 30000.0 / 1001.0), Settings::default());
-    let montage = build_montage(&words, &speech, &media, &settings);
+    let montage = build_montage(&words, &speech, &media, &settings, &[]);
     let draft = capcut::build(&capcut::Draft {
         name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("C:\\a\\v.mp4"), voice: None,
-        sound: sfx::find("pop").map(|s| (Path::new("C:\\a\\pop.wav"), s)), font: fonts::find("arial-black"),
+        sound: sfx::find("pop").map(|s| (Path::new("C:\\a\\pop.wav"), s)), 
     });
     let tracks = draft["tracks"].as_array().unwrap();
     assert_eq!(tracks.iter().map(|t| t["type"].as_str().unwrap()).collect::<Vec<_>>(), ["video", "text", "audio"]);
@@ -160,10 +160,10 @@ fn lee_un_video_de_iphone() {
 fn audio_y_video_del_mp4_duran_lo_mismo() {
     let (words, speech, duration) = script(&["uno dos tres", "cuatro cinco", "seis siete ocho"]);
     let media = media(duration, 30000.0 / 1001.0);
-    let montage = build_montage(&words, &speech, &media, &Settings::default());
+    let montage = build_montage(&words, &speech, &media, &Settings::default(), &[]);
     let source = vec![0.5; (duration * 48_000.0) as usize * 2];
     let audio = render::mix_audio(&source, &montage, &[], 0.0);
-    let filter = render::video_filter(&media, &montage);
+    let filter = render::video_filter(&media, &montage, &montage.clips, 0);
     let frames: i64 = regex::Regex::new(r"between\(n,(\d+),(\d+)\)").unwrap().captures_iter(&filter)
         .map(|c| c[2].parse::<i64>().unwrap() - c[1].parse::<i64>().unwrap() + 1).sum();
     assert!((audio.len() as f64 / 96_000.0 - frames as f64 / media.fps).abs() < 0.001);
@@ -174,49 +174,211 @@ fn subtitulos_quemados_escapan_las_llaves() {
     let (mut words, speech, duration) = script(&["hola {mundo} feliz"]);
     words[1].highlight = true;
     let media = media(duration, 30.0);
-    let montage = build_montage(&words, &speech, &media, &Settings::default());
-    let ass = render::subtitles(&media, &montage, &Settings::default().style, None);
+    let montage = build_montage(&words, &speech, &media, &Settings::default(), &[]);
+    let ass = render::subtitles(&montage, &Settings::default().style);
     assert!(ass.contains("(mundo)") && ass.contains("\\c&H4AE1FF&"));
-    assert_eq!(ass.matches("Dialogue:").count(), 1);
 }
+const ANIMATIONS: [Animation; 11] = [
+    Animation::None, Animation::Pop, Animation::Left, Animation::Right, Animation::Alternate, Animation::Up, Animation::Down,
+    Animation::Fade, Animation::Zoom, Animation::Grow, Animation::Tilt,
+];
 #[test]
 fn las_animaciones_terminan_en_su_sitio_y_no_dejan_huecos() {
-    let (words, speech, duration) = script(&["uno dos tres cuatro cinco seis", "siete ocho nueve"]);
+    let (mut words, speech, duration) = script(&["uno dos tres cuatro cinco seis", "siete ocho nueve"]);
+    words[1].highlight = true;
     let media = media(duration, 30.0);
-    let moves = regex::Regex::new(r"Dialogue: 0,0:00:([\d.]+),0:00:([\d.]+),.*?\\(?:pos|move)\(([-\d.]+),([-\d.]+)").unwrap();
-    for (animation, starts, property) in [
-        (Animation::None, [(540.0, 1344.0); 2], None),
-        (Animation::Fade, [(540.0, 1344.0); 2], None),
-        (Animation::Left, [(345.6, 1344.0); 2], Some("KFTypePositionX")),
-        (Animation::Right, [(734.4, 1344.0); 2], Some("KFTypePositionX")),
-        (Animation::Alternate, [(345.6, 1344.0), (734.4, 1344.0)], Some("KFTypePositionX")),
-        (Animation::Up, [(540.0, 1478.4); 2], Some("KFTypePositionY")),
-        (Animation::Down, [(540.0, 1209.6); 2], Some("KFTypePositionY")),
-    ] {
-        let mut settings = Settings::default();
-        settings.style.animation = animation;
-        let montage = build_montage(&words, &speech, &media, &settings);
-        let ass = render::subtitles(&media, &montage, &settings.style, None);
-        let lines: Vec<[f64; 4]> = moves.captures_iter(&ass).map(|c| [1, 2, 3, 4].map(|i| c[i].parse().unwrap())).collect();
-        for (index, caption) in montage.captions.iter().enumerate() {
-            let own: Vec<_> = lines.iter().filter(|l| l[0] >= caption.start - 0.006 && l[1] <= caption.end + 0.006).collect();
-            assert_eq!((own[0][2], own[0][3]), starts[index % 2], "{animation:?}");
-            assert_eq!((own[own.len() - 1][2], own[own.len() - 1][3]), (540.0, 1344.0));
-            assert!(own.windows(2).all(|w| w[0][1] == w[1][0]) && (own[own.len() - 1][1] - caption.end).abs() < 0.006, "{animation:?}");
-        }
-        let draft = capcut::build(&capcut::Draft {
-            name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("C:\\a\\v.mp4"), voice: None, sound: None, font: None,
-        });
-        for segment in draft["tracks"][1]["segments"].as_array().unwrap() {
-            let keyframes = segment["common_keyframes"].as_array().unwrap();
-            assert_eq!(keyframes.first().map(|k| k["property_type"].as_str().unwrap()), property);
-            if let Some(k) = keyframes.first() {
-                let last = k["keyframe_list"].as_array().unwrap().last().unwrap()["values"][0].as_f64().unwrap();
-                assert_eq!(last, if property == Some("KFTypePositionX") { 0.0 } else { settings.style.position_y });
+    let line = regex::Regex::new(r"Dialogue: 2,0:00:([\d.]+),0:00:([\d.]+),.*?\\(?:pos|move)\(([-\d.]+),([-\d.]+).*?\}(.*)").unwrap();
+    for animation in ANIMATIONS {
+        for (exit, reveal, easing, highlight_animation) in [
+            (Animation::None, Reveal::All, Easing::Smooth, None),
+            (Animation::Up, Reveal::Word, Easing::Bounce, Some(Animation::Up)),
+        ] {
+            let style = Style { animation, exit, reveal, easing, highlight_animation, blur: 0.5, glow: 1.0, layout: Layout::Stack, ..Default::default() };
+            let settings = Settings { style, ..Default::default() };
+            let montage = build_montage(&words, &speech, &media, &settings, &[]);
+            let ass = render::subtitles(&montage, &settings.style);
+            let lines: Vec<(f64, f64, f64, f64, String)> = line.captures_iter(&ass)
+                .map(|c| (c[1].parse().unwrap(), c[2].parse().unwrap(), c[3].parse().unwrap(), c[4].parse().unwrap(), c[5].to_string())).collect();
+            for (index, c) in montage.captions.iter().enumerate() {
+                for w in &c.words {
+                    let own: Vec<_> = lines.iter().filter(|l| l.4 == w.text).collect();
+                    let from = if reveal == Reveal::Word { w.start } else { c.start };
+                    assert!((own[0].0 - from).abs() < 0.006 && (own[own.len() - 1].1 - c.end).abs() < 0.006, "{animation:?} {}", w.text);
+                    assert!(own.windows(2).all(|w| w[0].1 == w[1].0), "{animation:?} deja huecos");
+                    let t = captions::timing(&settings.style, c, w);
+                    let middle = captions::pose(&settings.style, montage.canvas, c, index, w, (t.start + t.enter + t.leave) / 2.0);
+                    assert_eq!((middle.x, middle.y, middle.scale, middle.alpha, middle.blur), (w.x, w.y, 1.0, 1.0, 0.0), "{animation:?}");
+                    assert!(own.iter().any(|l| (l.2 - w.x).abs() < 0.06 && (l.3 - w.y).abs() < 0.06));
+                }
+            }
+            let draft = capcut::build(&capcut::Draft {
+                name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("C:\\a\\v.mp4"), voice: None, sound: None,
+            });
+            for track in draft["tracks"].as_array().unwrap().iter().filter(|t| t["type"] == "text") {
+                let mut end = 0;
+                for s in track["segments"].as_array().unwrap() {
+                    let (start, length) = (s["target_timerange"]["start"].as_i64().unwrap(), s["target_timerange"]["duration"].as_i64().unwrap());
+                    assert!(start >= end && length > 0, "textos encimados en una pista");
+                    end = start + length;
+                    for k in s["common_keyframes"].as_array().unwrap() {
+                        let times: Vec<i64> = k["keyframe_list"].as_array().unwrap().iter().map(|p| p["time_offset"].as_i64().unwrap()).collect();
+                        assert!(times.is_sorted() && times[0] >= 0 && times[times.len() - 1] <= length);
+                    }
+                }
             }
         }
     }
 }
+#[test]
+fn cada_entrada_viene_de_su_lado() {
+    let (words, speech, duration) = script(&["uno dos tres", "cuatro cinco seis"]);
+    let media = media(duration, 30.0);
+    for (animation, dx, dy) in [
+        (Animation::Left, [-194.4; 2], 0.0), (Animation::Right, [194.4; 2], 0.0), (Animation::Alternate, [-194.4, 194.4], 0.0),
+        (Animation::Up, [0.0; 2], 134.4), (Animation::Down, [0.0; 2], -134.4),
+    ] {
+        let style = Style { animation, exit: animation, ..Default::default() };
+        let montage = build_montage(&words, &speech, &media, &Settings { style: style.clone(), ..Default::default() }, &[]);
+        for (index, c) in montage.captions.iter().enumerate() {
+            let w = &c.words[0];
+            let start = captions::pose(&style, montage.canvas, c, index, w, c.start);
+            assert!((start.x - w.x - dx[index]).abs() < 1e-6 && (start.y - w.y - dy).abs() < 1e-6 && start.alpha == 0.0, "{animation:?}");
+            // La salida sigue de largo, en el sentido contrario.
+            let end = captions::pose(&style, montage.canvas, c, index, w, c.end);
+            assert!((end.x - w.x + dx[index]).abs() < 1e-6 && (end.y - w.y + dy).abs() < 1e-6 && end.alpha == 0.0, "{animation:?}");
+        }
+    }
+}
+#[test]
+fn el_texto_cabe_y_la_palabra_clave_va_sola_en_su_linea() {
+    let (mut words, speech, duration) = script(&["esta es la manera rapida siempre"]);
+    words[3].highlight = true;
+    for (size, x, y) in [(12.0, 0.0, -0.4), (24.0, 0.9, 0.9), (24.0, -1.0, -1.0)] {
+        let style = Style { layout: Layout::Stack, max_words: 7, highlight_scale: 2.0, size, position_x: x, position_y: y, ..Default::default() };
+        let montage = build_montage(&words, &speech, &media(duration, 30.0), &Settings { style, ..Default::default() }, &[]);
+        let words = &montage.captions[0].words;
+        let line = words.iter().filter(|w| (w.y - words[3].y).abs() < words[3].size * 0.3).count();
+        assert_eq!(line, 1, "la destacada comparte línea");
+        assert!(words[..3].iter().all(|w| w.y < words[3].y) && words[4..].iter().all(|w| w.y > words[3].y));
+        assert!(words.iter().all(|w| w.x > 0.0 && w.x < 1080.0 && w.y > 0.0 && w.y < 1920.0), "{words:?}");
+        assert!(size > 20.0 || words[3].size > words[0].size);
+    }
+}
+#[test]
+fn karaoke_colorea_solo_lo_que_se_dice() {
+    let (words, speech, duration) = script(&["uno dos tres"]);
+    let settings = Settings { style: Style { karaoke: true, animation: Animation::None, ..Default::default() }, ..Default::default() };
+    let montage = build_montage(&words, &speech, &media(duration, 30.0), &settings, &[]);
+    let ass = render::subtitles(&montage, &settings.style);
+    let mut lit: Vec<(String, String, String)> = regex::Regex::new(r"Dialogue: 2,([\d:.]+),([\d:.]+),.*\\1c&H4AE1FF&.*\}(.*)").unwrap()
+        .captures_iter(&ass).map(|c| (c[1].into(), c[2].into(), c[3].into())).collect();
+    lit.sort();
+    assert_eq!(lit.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["uno", "dos", "tres"]);
+    assert!(lit.windows(2).all(|w| w[0].1 == w[1].0));
+}
+
+// ---------- Secciones ----------
+
+fn section(start: f64, end: f64) -> Section {
+    Section { start, end, ..Default::default() }
+}
+#[test]
+fn quita_y_mueve_secciones_con_sus_palabras() {
+    // Frases en 1,0-1,9 · 2,9-3,8 · 4,8-5,7.
+    let (words, speech, duration) = script(&["uno dos tres", "cuatro cinco seis", "siete ocho nueve"]);
+    let media = media(duration, 30.0);
+    let said = |edits: &[Section], pace: Pace| {
+        let montage = build_montage(&words, &speech, &media, &Settings { pace, ..Default::default() }, edits);
+        let mut at = 0.0;
+        for c in &montage.clips {
+            assert!((c.at - at).abs() < 1e-6);
+            at += c.source.end - c.source.start;
+        }
+        assert!((montage.duration - at).abs() < 1e-6);
+        assert!(montage.captions.windows(2).all(|w| w[0].end <= w[1].start + 1e-9));
+        assert!(montage.captions.iter().all(|c| c.words.windows(2).all(|w| w[0].start <= w[1].start && w[0].end == w[1].start)));
+        montage.captions.iter().flat_map(|c| &c.words).map(|w| w.text.clone()).collect::<Vec<_>>().join(" ")
+    };
+    for pace in PACES {
+        assert_eq!(said(&[], pace), "uno dos tres cuatro cinco seis siete ocho nueve");
+        assert_eq!(said(&[section(4.3, duration), section(0.0, 2.4), section(2.4, 4.3)], pace), "siete ocho nueve uno dos tres cuatro cinco seis");
+        assert_eq!(said(&[section(0.0, 2.4), Section { removed: true, ..section(2.4, 4.3) }, section(4.3, duration)], pace), "uno dos tres siete ocho nueve");
+        // Partir en mitad de una frase sin mover nada no cambia lo que se lee.
+        assert_eq!(said(&[section(0.0, 3.25), section(3.25, duration)], pace), "uno dos tres cuatro cinco seis siete ocho nueve");
+        assert_eq!(said(&[Section { removed: true, ..section(0.0, duration) }], pace), "");
+    }
+}
+#[test]
+fn partir_sin_mover_no_toca_el_sonido() {
+    let (words, speech, duration) = script(&["uno dos tres", "cuatro"]);
+    let media = media(duration, 30.0);
+    let source = vec![0.5; (duration * 48_000.0) as usize * 2];
+    let mix = |edits: &[Section]| render::mix_audio(&source, &build_montage(&words, &speech, &media, &Settings::default(), edits), &[], 0.0);
+    assert_eq!(mix(&[]), mix(&[section(0.0, 1.5), section(1.5, duration)]));
+}
+#[test]
+fn girar_casi_todo_cambia_el_cuadro_y_girar_un_poco_no() {
+    let (words, speech, duration) = script(&["uno dos tres", "cuatro cinco seis", "siete ocho nueve"]);
+    let media = media(duration, 30.0);
+    let turn = |s: Section| Section { turn: 90, ..s };
+    let build = |edits: &[Section]| build_montage(&words, &speech, &media, &Settings::default(), edits);
+    let whole = build(&[turn(section(0.0, duration))]);
+    assert_eq!(whole.canvas, [1920, 1080]);
+    assert!(whole.clips.iter().all(|c| c.scale == 1.0));
+    let part = build(&[section(0.0, 4.3), turn(section(4.3, duration))]);
+    assert_eq!(part.canvas, [1080, 1920]);
+    assert_eq!(part.clips.iter().map(|c| (c.scale * 1000.0).round()).collect::<Vec<_>>(), [1000.0, 1000.0, 563.0]);
+    // Un video apaisado unido a uno vertical ocupa una franja; al girarlo llena el cuadro.
+    let filled = build(&[section(0.0, 4.3), Section { area: [1.0, 607.5 / 1920.0], ..turn(section(4.3, duration)) }]);
+    assert!((filled.clips[2].scale - 1080.0 / 607.5).abs() < 1e-6);
+    let draft = capcut::build(&capcut::Draft {
+        name: "x", media: &media, montage: &part, settings: &Settings::default(), video: Path::new("v.mp4"), voice: None, sound: None,
+    });
+    let clip = &draft["tracks"][0]["segments"][2]["clip"];
+    assert_eq!(clip["rotation"], 90.0);
+    assert!((clip["scale"]["x"].as_f64().unwrap() - 0.5625).abs() < 1e-6);
+}
+#[test]
+fn el_mp4_sale_en_el_orden_y_con_el_giro_pedidos() {
+    let folder = std::env::temp_dir().join(format!("cortex-secciones-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("original.mp4");
+    // Rojo, verde y azul de 1 s. En el azul, la mitad izquierda es blanca, para ver hacia dónde gira.
+    clip(&source, "color=red:s=640x360:r=30:d=1[a];color=lime:s=640x360:r=30:d=1[b];color=blue:s=640x360:r=30:d=1,drawbox=w=320:h=360:color=white:t=fill[c];[a][b][c]concat=n=3",
+        Some("aevalsrc='0.5*sin(2764*t)*between(t,1,2)':s=48000:d=3"));
+    let media = ffmpeg::probe(&source).unwrap().media;
+    let edits = [Section { turn: 90, ..section(2.0, 3.0) }, Section { removed: true, ..section(0.0, 0.5) }, section(1.0, 2.0), section(0.5, 1.0)];
+    let settings = Settings { pace: Pace::Off, sfx: "none".into(), ..Default::default() };
+    let words = script(&["hola a todos"]).0;
+    let montage = build_montage(&words, &[], &media, &settings, &edits);
+    let output = folder.join("salida.mp4");
+    let mut seen = vec![];
+    let job = render::Job { source: &source, voice: None, media: &media, montage: &montage, settings: &settings, output: &output };
+    render::export(&job, &folder.join("trabajo"), &false.into(), |p| seen.push(p)).unwrap();
+    let made = ffmpeg::probe(&output).unwrap();
+    assert_eq!((made.media.width, made.media.height), (640, 360));
+    assert!((made.full - montage.duration).abs() < 0.05 && (montage.duration - 2.5).abs() < 0.07, "{} {}", made.full, montage.duration);
+    // Girado a la derecha, lo que estaba a la izquierda queda arriba; a los lados, bandas.
+    let near = |found: [u8; 3], expected: [u8; 3]| found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) < 45);
+    let area = |at: f64, x: u32, y: u32| {
+        let out = ffmpeg::command().unwrap().args(["-v", "error", "-ss", &at.to_string(), "-i"]).arg(&output)
+            .args(["-frames:v", "1", "-vf", &format!("crop=20:20:{x}:{y},scale=1:1"), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]).output().unwrap();
+        <[u8; 3]>::try_from(&out.stdout[..3]).unwrap()
+    };
+    for (at, x, y, expected) in [
+        (0.3, 310, 60, [255, 255, 255]), (0.3, 310, 300, [0, 0, 255]), (0.3, 60, 60, [0, 0, 0]), (1.7, 60, 60, [0, 255, 0]), (2.2, 60, 60, [255, 0, 0]),
+    ] {
+        let found = area(at, x, y);
+        assert!(near(found, expected), "{at} s en {x},{y}: {found:?}");
+    }
+    // El tono acompaña a su sección: suena mientras se ve el verde.
+    let pcm = ffmpeg::extract_pcm(&output, 16_000, 1, "").unwrap();
+    let loud = |from: f64, to: f64| pcm[(from * 16_000.0) as usize..(to * 16_000.0) as usize].iter().fold(0.0f32, |m, s| m.max(s.abs())) > 0.2;
+    assert!(loud(1.1, 1.8) && !loud(0.1, 0.85) && !loud(2.15, 2.4));
+    assert!(seen.is_sorted() && seen[seen.len() - 1] <= 1.0);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn abre_ajustes_guardados_antes_de_las_animaciones() {
     let read = |json: &str| serde_json::from_str::<Style>(json).unwrap().animation;
@@ -286,10 +448,10 @@ fn el_limitador_frena_sin_tocar_lo_que_cabe() {
 fn capcut_recibe_la_voz_en_su_pista_y_silencia_el_video() {
     let (words, speech, duration) = script(&["uno dos tres", "cuatro cinco"]);
     let (media, settings) = (media(duration, 30.0), Settings::default());
-    let montage = build_montage(&words, &speech, &media, &settings);
+    let montage = build_montage(&words, &speech, &media, &settings, &[]);
     let draft = capcut::build(&capcut::Draft {
         name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("v.mp4"),
-        voice: Some(Path::new("C:\\a\\voz.wav")), sound: None, font: None,
+        voice: Some(Path::new("C:\\a\\voz.wav")), sound: None,
     });
     let segments = |name: &str| draft["tracks"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap()["segments"].as_array().unwrap().clone();
     let (video, voice) = (segments("Video"), segments("Voz"));
@@ -454,10 +616,11 @@ fn une_videos_distintos_sin_desfase() {
     clip(&files[2], "color=blue:s=320x180:r=30000/1001:d=2", Some("aevalsrc='0.5*sin(2764*t)*gte(t,1)':s=48000:d=2"));
     let output = folder.join("todo.mp4");
     let mut seen = vec![];
-    let starts = join::join(&files, &folder.join("partes"), &output, &false.into(), |i, p| seen.push((i, p))).unwrap();
+    let join::Joined { starts, areas } = join::join(&files, &folder.join("partes"), &output, &false.into(), |i, p| seen.push((i, p))).unwrap();
     for (found, expected) in starts.iter().zip([0.0, 1.5, 2.5]) {
         assert!((found - expected).abs() < 0.04, "{starts:?}");
     }
+    assert!(areas[0] == [1.0, 1.0] && areas[1][1] == 1.0 && (areas[1][0] - 0.316).abs() < 0.001, "{areas:?}");
     let probe = ffmpeg::probe(&output).unwrap();
     assert_eq!((probe.media.width, probe.media.height, probe.media.fps, probe.media.has_audio), (640, 360, 30.0, true));
     assert!((probe.media.duration - 4.5).abs() < 0.07, "{}", probe.media.duration);
@@ -476,8 +639,8 @@ fn une_videos_distintos_sin_desfase() {
     assert!(!folder.join("partes").exists());
 
     let missing = [files[0].clone(), folder.join("no está.mp4")];
-    assert!(join::join(&missing, &folder.join("partes"), &output, &false.into(), |_, _| {}).unwrap_err().contains("no está.mp4"));
-    assert_eq!(join::join(&files, &folder.join("partes"), &output, &true.into(), |_, _| {}).unwrap_err(), ffmpeg::CANCELLED);
+    assert!(join::join(&missing, &folder.join("partes"), &output, &false.into(), |_, _| {}).err().unwrap().contains("no está.mp4"));
+    assert_eq!(join::join(&files, &folder.join("partes"), &output, &true.into(), |_, _| {}).err().unwrap(), ffmpeg::CANCELLED);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 #[test]

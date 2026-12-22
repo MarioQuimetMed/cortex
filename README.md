@@ -10,6 +10,18 @@ Si Windows avisa de que no reconoce el programa, pulsa **Más información** y *
 
 Los proyectos, el modelo y FFmpeg se guardan en `%LOCALAPPDATA%\Cortex`. Para quitar todo rastro, borra esa carpeta y el `.exe`.
 
+### Cortar, mover y girar secciones
+
+Debajo de la línea de tiempo cada sección tiene su franja con número. Púlsala para elegirla, o arrastra con Mayús para marcar un
+tramo cualquiera (también con I y O en el cursor). Con el tramo elegido puedes quitarlo (Supr), moverlo arrastrando su franja,
+girarlo (R) o ampliarlo. S divide el video en el cursor. Sin tramo elegido, girar y ampliar valen para todo el video.
+
+### Estilos de subtítulos
+
+«Neón», «Rebote», «Karaoke», «Impacto» y «Limpio» son puntos de partida: fuentes, tamaños, colores, brillo, desenfoque, entrada, salida
+y ritmo se pueden cambiar. La vista previa y el MP4 usan las mismas cuentas. CapCut recibe el texto, el lugar y el movimiento, pero no
+el brillo, el desenfoque, las transparencias ni el color de «Karaoke».
+
 ### Unir varios videos
 
 Abre o suelta varios videos a la vez y elige el orden. Cortex los une en uno y lo trata como cualquier otro: silencios, tomas
@@ -52,6 +64,7 @@ La etiqueta espera a que termine la compilación de `main` y publica ese mismo `
 | `src-tauri/src/whisper.rs` | Descarga el modelo y transcribe |
 | `src-tauri/src/gpu.rs` | Elige la tarjeta gráfica para transcribir y para el video |
 | `src-tauri/src/fillers.rs` | Encuentra muletillas y titubeos |
+| `src-tauri/src/captions.rs` | Diseño y movimiento de los subtítulos (repetido en `ui/src/captions.ts`) |
 | `src-tauri/src/join.rs` | Une varios videos en uno |
 | `src-tauri/src/update.rs` | Busca e instala la última versión publicada |
 | `src-tauri/src/repeats.rs` | Encuentra tomas repetidas y conserva la última |

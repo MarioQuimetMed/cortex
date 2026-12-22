@@ -7,16 +7,18 @@ import {
   CircleAlert, CircleCheck, FolderOpen, Highlighter, House, PencilLine, Redo2, Scissors, Settings2, Share, Undo2, WandSparkles, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Model, type Montage, type Project, type Recent, type Settings, type Word } from './api';
+import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Model, type Montage, type Project, type Recent, type Section, type Settings, type Word } from './api';
 import { Inspector } from './components/Inspector';
 import { fileName, Join } from './components/Join';
 import { Preview } from './components/Preview';
 import { Script, type Tool } from './components/Script';
+import { SectionBar } from './components/SectionBar';
 import { Splitter, usePanelSize } from './components/Splitter';
 import { Start } from './components/Start';
 import { Timeline } from './components/Timeline';
 import { useHistory } from './history';
-import { Player } from './player';
+import { EMPTY, Player } from './player';
+import { whole, type Span } from './sections';
 
 type Theme = 'system' | 'light' | 'dark';
 interface Work { step: string; progress: number; stopping?: boolean }
@@ -75,6 +77,8 @@ export function App() {
   modelRef.current = model;
   const [tool, setTool] = useState<Tool>('cut');
   const [finding, setFinding] = useState(false);
+  /** Tramo elegido en la línea de tiempo. */
+  const [span, setSpan] = useState<Span | null>(null);
   /** Videos por unir, en orden; `null` si no se está preparando una unión. */
   const [queue, setQueue] = useState<string[] | null>(null);
   const queueRef = useRef(queue);
@@ -82,7 +86,7 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const { doc, canUndo, canRedo, reset, change, undo, redo } = useHistory();
   const side = usePanelSize('side', 360, 260, () => innerWidth - 420);
-  const bottom = usePanelSize('bottom', 132, 90, () => innerHeight * 0.4);
+  const bottom = usePanelSize('bottom-2', 190, 140, () => innerHeight * 0.4);
   const settingsHeight = usePanelSize('settings', 330, 140, () => innerHeight - 380);
   const [, resized] = useState(0);
 
@@ -106,10 +110,11 @@ export function App() {
   }), [run]);
 
   const show = useCallback((p: Project) => {
-    player.montage = { clips: [], captions: [], sounds: [], duration: 0, fontScale: 0 };
+    player.montage = EMPTY;
     setMontage(null);
     setProject(p);
-    reset({ words: p.words, settings: p.settings });
+    reset({ words: p.words, settings: p.settings, edits: p.edits });
+    setSpan(null);
     setTool('cut');
     setFinding(false);
   }, [reset]);
@@ -166,7 +171,7 @@ export function App() {
   };
   const installUpdate = async () => {
     // Lo último que se editó puede no haberse guardado todavía.
-    if (project && doc) { try { await api.save(project.id, doc.words, doc.settings); } catch (e) { return fail(e); } }
+    if (project && doc) { try { await api.save(project.id, doc); } catch (e) { return fail(e); } }
     await run('Descargando la actualización', () => api.installUpdate());
   };
 
@@ -207,7 +212,7 @@ export function App() {
   useEffect(() => {
     if (!project || !doc) return;
     const n = ++request.current;
-    api.compute(doc.words, doc.settings).then((m) => {
+    api.compute(doc).then((m) => {
       if (n !== request.current) return;
       player.montage = m;
       setMontage(m);
@@ -215,7 +220,7 @@ export function App() {
   }, [project, doc, fail]);
   useEffect(() => {
     if (!project || !doc) return;
-    const timer = setTimeout(() => api.save(project.id, doc.words, doc.settings).catch(fail), 700);
+    const timer = setTimeout(() => api.save(project.id, doc).catch(fail), 700);
     return () => clearTimeout(timer);
   }, [project, doc, fail]);
 
@@ -257,6 +262,22 @@ export function App() {
   player.sound = sound && doc ? { url: fileUrl(sound.path), volume: doc.settings.sfxVolume } : null;
   const font = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.font) ?? info?.fonts[0], [info, doc]);
 
+  const highlightFont = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.highlightFont), [info, doc]);
+  const duration = project?.media.duration ?? 0;
+  const sections = useMemo(() => (doc?.edits.length ? doc.edits : whole(duration)), [doc?.edits, duration]);
+  const editSections = useCallback((edits: Section[], key?: string) => change((d) => ({ ...d, edits }), key), [change]);
+  // Al deshacer, el tramo marcado puede no corresponder ya a nada.
+  const undoAll = () => { setSpan(null); undo(); };
+  const redoAll = () => { setSpan(null); redo(); };
+  const scriptWords = useMemo(() => {
+    const removed = sections.filter((s) => s.removed);
+    if (!doc || !removed.length) return doc?.words ?? [];
+    return doc.words.map((w) => {
+      const middle = (w.start + w.end) / 2;
+      return removed.some((s) => middle >= s.start && middle < s.end) ? { ...w, gone: true } : w;
+    });
+  }, [doc?.words, sections]);
+
   const editWords = useCallback((edit: (w: Word[]) => Word[]) => change((d) => ({ ...d, words: edit(d.words) })), [change]);
   const autoHighlight = async () => {
     if (doc) { const words = await api.autoHighlight(doc.words); editWords(() => words); }
@@ -282,10 +303,10 @@ export function App() {
     const target = await pickTarget({
       title: 'Exportar MP4', defaultPath: near.replace(/\.[^.\\/]+$/, ' (editado).mp4'), filters: [{ name: 'Video MP4', extensions: ['mp4'] }],
     });
-    if (target) finish(await run('Exportando el MP4', () => api.exportMp4(doc.words, doc.settings, target)), '%: video exportado.');
+    if (target) finish(await run('Exportando el MP4', () => api.exportMp4(doc, target)), '%: video exportado.');
   };
   const exportCapcut = async () => {
-    if (doc) finish(await run('Creando el proyecto de CapCut', () => api.exportCapcut(doc.words, doc.settings)), '«%» ya está en los proyectos de CapCut. Si CapCut estaba abierto, reinícialo para verlo.');
+    if (doc) finish(await run('Creando el proyecto de CapCut', () => api.exportCapcut(doc)), '«%» ya está en los proyectos de CapCut. Si CapCut estaba abierto, reinícialo para verlo.');
   };
   const canExport = Boolean(project && montage?.clips.length && !work);
   const exportMenu = async () => {
@@ -334,8 +355,8 @@ export function App() {
       if (!project || queue || typing) return;
       if (key === 'e') return run(() => void exportMenu());
       if (key === 'f') return run(() => setFinding(true));
-      if (key === 'y' || (key === 'z' && e.shiftKey)) return run(redo);
-      if (key === 'z') return run(undo);
+      if (key === 'y' || (key === 'z' && e.shiftKey)) return run(redoAll);
+      if (key === 'z') return run(undoAll);
       return;
     }
     if (e.key === 'Escape') { setNotice(null); return; }
@@ -365,8 +386,8 @@ export function App() {
           <button className="icon" onClick={home} disabled={Boolean(work)} aria-label="Inicio" title="Inicio"><House /></button>
           <button className="icon" onClick={() => void pick()} disabled={Boolean(work)} aria-label="Abrir videos" title="Abrir uno o varios videos (Ctrl+O)"><FolderOpen /></button>
           <span className="gap" />
-          <button className="icon" onClick={undo} disabled={!canUndo} aria-label="Deshacer" title="Deshacer (Ctrl+Z)"><Undo2 /></button>
-          <button className="icon" onClick={redo} disabled={!canRedo} aria-label="Rehacer" title="Rehacer (Ctrl+Y)"><Redo2 /></button>
+          <button className="icon" onClick={undoAll} disabled={!canUndo} aria-label="Deshacer" title="Deshacer (Ctrl+Z)"><Undo2 /></button>
+          <button className="icon" onClick={redoAll} disabled={!canRedo} aria-label="Rehacer" title="Rehacer (Ctrl+Y)"><Redo2 /></button>
           <span className="gap" />
           <div className="segmented" role="radiogroup" aria-label="Herramienta">
             {TOOLS.map(({ id, label, key, icon: Icon }) => (
@@ -406,11 +427,11 @@ export function App() {
       ) : (
         <>
           <div className="desk">
-            <Script words={doc.words} tool={tool} player={player} finding={finding} onEdit={editWords} onCloseFind={() => setFinding(false)} />
+            <Script words={scriptWords} tool={tool} player={player} finding={finding} onEdit={editWords} onCloseFind={() => setFinding(false)} />
             <Splitter panel={side} axis="x" label="Ancho del guion" />
             <div className="side" style={{ width: side.size }}>
               {montage ? (
-                <Preview key={project.id} project={project} file={shownFile} settings={doc.settings} montage={montage} font={font} player={player} onError={videoFailed} />
+                <Preview key={project.id} project={project} file={shownFile} settings={doc.settings} montage={montage} font={font} highlightFont={highlightFont} player={player} onError={videoFailed} />
               ) : <section className="preview" />}
               <Splitter panel={settingsHeight} axis="y" label="Alto de los ajustes" />
               <div className="settings" style={{ height: settingsHeight.size }}>
@@ -420,7 +441,20 @@ export function App() {
           </div>
           <Splitter panel={bottom} axis="y" label="Alto de la línea de tiempo" />
           <div className="bottom" style={{ height: bottom.size }}>
-            {montage && <Timeline project={project} words={doc.words} montage={montage} player={player} theme={shown} />}
+            {montage && (
+              <>
+                <SectionBar
+                  sections={sections} span={span} player={player} duration={duration} onSpan={setSpan} onEdit={editSections}
+                  onReset={() => { setSpan(null); editSections([]); }}
+                />
+                <div className="track">
+                  <Timeline
+                    project={project} words={doc.words} sections={sections} span={span} montage={montage} player={player} theme={shown}
+                    onSpan={setSpan} onEdit={editSections}
+                  />
+                </div>
+              </>
+            )}
           </div>
           <footer className="status">
             {montage && (

@@ -66,14 +66,78 @@ try {
   assert(Math.abs(project.media.duration - 4) < 0.1, `dura ${project.media.duration}`);
   assert(!fs.existsSync(path.join(path.dirname(project.source), 'partes')), 'no quedan archivos temporales');
 
+  assert.deepEqual(project.edits.map((s) => [Math.round(s.start), Math.round(s.end), +s.area[0].toFixed(3), s.area[1]]), [[0, 2, 1, 1], [2, 4, 0.316, 1]], 'una sección por video');
+
+  // El video de prueba no tiene voz: se escribe un guion para ver los subtítulos.
+  const saved = path.join(path.dirname(project.source), 'project.json');
+  const written = JSON.parse(fs.readFileSync(saved, 'utf8'));
+  const said = [['Esta', 0.2], ['es', 0.4], ['la', 0.6], ['manera', 0.8, true], ['más', 1.2], ['rápida', 1.5], ['de', 2.2], ['editar', 2.4, true], ['en', 2.9], ['CapCut', 3.2]];
+  written.words = said.map(([text, start, highlight = false], id) => ({ id, phrase: id < 2 ? 0 : id < 6 ? 1 : 2, text, start, end: said[id + 1]?.[1] ?? 3.7, cut: null, highlight }));
+  fs.writeFileSync(saved, JSON.stringify(written));
+
   await js('location.reload()');
   await sleep(1000);
   await until('aparece en Recientes', `document.querySelector('.recent:not(:disabled)')`);
   await shot('inicio');
   await js(`document.querySelector('.recent').click()`);
   await until('el video unido se reproduce', `document.querySelector('video')?.readyState >= 2 && Math.abs(document.querySelector('video').duration - 4) < 0.1`);
+  const click = async (selector, x, y, modifiers = 0, to = x) => {
+    const r = await js(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width }; })()`);
+    const at = (f) => ({ x: r.x + r.width * f, y: r.y + y, button: 'left', buttons: 1, clickCount: 1, modifiers });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at(x) });
+    if (to !== x) for (const part of [0.5, 1]) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at(x + (to - x) * part) });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at(to) });
+    await sleep(400);
+  };
+  const press = (label) => js(`[...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === ${JSON.stringify(label)}).click()`);
+  const edits = async () => { await sleep(1200); return JSON.parse(fs.readFileSync(saved, 'utf8')).edits.map((s) => [+s.start.toFixed(1), +s.end.toFixed(1), s.turn, s.removed]); };
+  const HEAD = 30, BODY = 80; // alturas dentro de la línea de tiempo: nombres de las secciones y onda
+
+  await press('Neón');
+  await sleep(300);
+  await click('.timeline', 0.23, BODY);
+  assert.equal(await js(`document.querySelectorAll('.caption span').length`), 4, 'el subtítulo se ve palabra a palabra');
+  await shot('neon-entrando');
+  await click('.timeline', 0.45, BODY);
+  await shot('neon');
+
+  // Gira el segundo video, lo pone primero y quita un trozo del otro.
+  await click('.timeline', 0.7, HEAD);
+  await press('Girar a la derecha');
+  await press('Mover antes');
+  assert.deepEqual(await edits(), [[2, 4, 90, false], [0, 2, 0, false]]);
+  await click('.timeline', 0.2, BODY);
+  assert.match(await js(`document.querySelector('video').style.transform`), /rotate\(90deg\)/);
+  await shot('girado');
+  await click('.timeline', 0.875, BODY, 8, 0.995);
+  await press('Quitar');
+  const final = await edits();
+  assert.equal(final.length, 3);
+  assert.equal(final[2][3], true, 'el trozo quitado');
+  await shot('secciones');
+
+  // Se reproduce entero en el orden nuevo y se detiene solo.
+  await click('.timeline', 0.005, BODY);
+  await press('Reproducir');
+  await sleep(1000);
+  assert(await js(`document.querySelector('video').currentTime > 2`), 'empieza por el segundo video');
+  await until('termina en el primero', `document.querySelector('video').paused && document.querySelector('video').currentTime < 2`);
+
+  const doc = JSON.parse(fs.readFileSync(saved, 'utf8'));
+  const output = path.join(base, 'salida.mp4');
+  await js(`window.__TAURI_INTERNALS__.invoke('export_mp4', ${JSON.stringify({ words: doc.words, settings: doc.settings, edits: doc.edits, output })})`);
+  execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-i', output, '-vf', 'fps=10,scale=320:-2,tile=6x6', '-frames:v', '1', path.join(shots, 'exportado.png')]);
+
+  // Cada estilo, tal como se exporta.
+  for (const label of ['Rebote', 'Karaoke', 'Impacto', 'Limpio']) {
+    await press(label);
+    await sleep(1200);
+    const { settings } = JSON.parse(fs.readFileSync(saved, 'utf8'));
+    await js(`window.__TAURI_INTERNALS__.invoke('export_mp4', ${JSON.stringify({ words: doc.words, settings, edits: [], output })})`);
+    execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-ss', '0.6', '-i', output, '-vf', 'fps=15,scale=320:-2,tile=6x3', '-frames:v', '1', path.join(shots, `estilo-${label}.png`)]);
+  }
   await shot('editor');
-  console.log('Unión correcta');
+  console.log('Unión, secciones y subtítulos correctos');
 } catch (e) { failure = e; } finally { app.kill(); }
 if (failure) { console.error(failure); process.exit(1); }
 process.exit(0);

@@ -7,7 +7,8 @@ import type { Player } from '../player';
 export type Tool = 'cut' | 'highlight' | 'edit';
 interface Range { anchor: number; focus: number }
 interface Props {
-  words: Word[]; tool: Tool; player: Player; finding: boolean;
+  /** `gone`: está en una sección quitada. */
+  words: (Word & { gone?: boolean })[]; tool: Tool; player: Player; finding: boolean;
   onEdit: (edit: (words: Word[]) => Word[]) => void; onCloseFind: () => void;
 }
 
@@ -32,7 +33,7 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
   const pressed = useRef(false);
 
   const phrases = useMemo(() => {
-    const groups: { from: number; words: Word[] }[] = [];
+    const groups: { from: number; words: Props['words'] }[] = [];
     words.forEach((w, i) => {
       const last = groups.at(-1);
       if (last && last.words[0]!.phrase === w.phrase) last.words.push(w);
@@ -199,7 +200,7 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
 }
 
 interface PhraseProps {
-  from: number; words: Word[]; range: Range | null; editing: number | null; matched: Set<number> | null; player: Player;
+  from: number; words: Props['words']; range: Range | null; editing: number | null; matched: Set<number> | null; player: Player;
   onEdit: Props['onEdit']; onCommit: (i: number, text: string | null) => void;
 }
 
@@ -210,7 +211,7 @@ const same = (a: PhraseProps, b: PhraseProps) =>
 /** Solo se vuelve a dibujar la frase que cambia; un guion largo tiene miles de palabras. */
 const Phrase = memo(function Phrase({ from, words, range, editing, matched, player, onEdit, onCommit }: PhraseProps) {
   const cut = words.every((w) => w.cut);
-  const why = [words.some((w) => w.cut === 'repeat') && 'Toma repetida', words.some((w) => w.cut === 'filler') && 'Muletilla'].filter(Boolean).join(' · ');
+  const why = [words.some((w) => w.cut === 'repeat') && 'Toma repetida', words.some((w) => w.cut === 'filler') && 'Muletilla', words.some((w) => w.gone) && 'Sección quitada'].filter(Boolean).join(' · ');
   return (
     <div className="phrase" role="presentation">
       <button className="time digits" tabIndex={-1} onClick={() => player.seek(words[0]!.start)} title="Ir a este momento">{clock(words[0]!.start)}</button>
@@ -219,7 +220,7 @@ const Phrase = memo(function Phrase({ from, words, range, editing, matched, play
           const i = from + n;
           if (editing === i) return <Correction key={w.id} text={w.text} onDone={(t) => onCommit(i, t)} />;
           const names = ['word'];
-          if (w.cut) names.push('cut');
+          if (w.cut || w.gone) names.push('cut');
           if (w.highlight) names.push('highlight');
           if (inRange(i, range)) names.push('selected');
           if (matched?.has(i)) names.push('match');

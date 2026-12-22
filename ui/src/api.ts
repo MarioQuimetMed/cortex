@@ -4,22 +4,30 @@ export interface Word {
   id: number; phrase: number; text: string; start: number; end: number;
   cut: 'repeat' | 'filler' | 'manual' | null; highlight: boolean;
 }
-export type Animation = 'none' | 'pop' | 'left' | 'right' | 'alternate' | 'up' | 'down' | 'fade';
+export type Animation = 'none' | 'pop' | 'left' | 'right' | 'alternate' | 'up' | 'down' | 'fade' | 'zoom' | 'grow' | 'tilt';
 export interface Style {
   font: string; size: number; color: string; highlightColor: string; strokeColor: string;
   positionY: number; uppercase: boolean; animation: Animation; maxWords: number;
+  positionX: number; layout: 'line' | 'stack'; reveal: 'all' | 'word'; highlightFont: string; highlightScale: number;
+  /** `null`: la misma que las demás. */
+  highlightAnimation: Animation | null; exit: Animation; easing: 'smooth' | 'bounce' | 'linear'; duration: number; distance: number;
+  blur: number; glow: number; glowColor: string; stroke: number; spacing: number; karaoke: boolean;
 }
 export type Pace = 'off' | 'soft' | 'normal' | 'aggressive';
 export type Denoise = 'off' | 'soft' | 'strong';
 export interface Settings { pace: Pace; denoise: Denoise; level: boolean; subtitles: boolean; sfx: string; sfxVolume: number; style: Style }
+/** Parte del video que se trata por separado; van en el orden en que se verán. */
+export interface Section { start: number; end: number; turn: number; zoom: number; removed: boolean; area: [number, number] }
 export interface Project {
   id: string; name: string; folder: string | null; source: string; preview: string | null;
   media: { width: number; height: number; duration: number; fps: number; hasAudio: boolean };
-  words: Word[]; peaks: number[]; settings: Settings;
+  words: Word[]; peaks: number[]; settings: Settings; edits: Section[];
 }
-export interface Clip { source: { start: number; end: number }; at: number }
-export interface Caption { start: number; end: number; words: { text: string; highlight: boolean; start: number }[] }
-export interface Montage { clips: Clip[]; captions: Caption[]; sounds: number[]; duration: number; fontScale: number }
+export interface Clip { source: { start: number; end: number }; at: number; section: number; turn: number; scale: number }
+/** Centro y tamaño en puntos del cuadro final. */
+export interface CaptionWord { text: string; highlight: boolean; start: number; end: number; x: number; y: number; size: number }
+export interface Caption { start: number; end: number; x: number; y: number; words: CaptionWord[] }
+export interface Montage { canvas: [number, number]; clips: Clip[]; captions: Caption[]; sounds: number[]; duration: number }
 export interface Font { id: string; label: string; css: string; weight: number }
 /** Modelo de voz: large-v3 completo o su versión turbo. */
 export type Model = 'precise' | 'fast';
@@ -32,6 +40,9 @@ export interface Recent {
 }
 export interface Exported { path: string; name: string }
 
+/** Todo lo que se edita y se puede deshacer. */
+export interface Doc { words: Word[]; settings: Settings; edits: Section[] }
+
 export const CANCELLED = 'cancelado';
 export const fileUrl = convertFileSrc;
 
@@ -42,16 +53,16 @@ export const api = {
   remove: (id: string) => invoke('delete_project', { id }),
   open: (id: string) => invoke<Project>('open_project', { id }),
   create: (paths: string[], language: string, model: Model) => invoke<Project>('create_project', { paths, language, model }),
-  compute: (words: Word[], settings: Settings) => invoke<Montage>('compute', { words, settings }),
-  save: (id: string, words: Word[], settings: Settings) => invoke('save_project', { id, words, settings }),
+  compute: ({ words, settings, edits }: Doc) => invoke<Montage>('compute', { words, settings, edits }),
+  save: (id: string, { words, settings, edits }: Doc) => invoke('save_project', { id, words, settings, edits }),
   /** Video con la voz limpia para la vista previa; `null` si basta el original. */
   voice: (settings: Settings) => invoke<string | null>('prepare_voice', { settings }),
   markFillers: (words: Word[]) => invoke<Word[]>('mark_fillers', { words }),
   autoHighlight: (words: Word[]) => invoke<Word[]>('auto_highlight', { words }),
   downloadModel: (model: Model) => invoke('download_model', { model }),
   cancel: () => invoke('cancel'),
-  exportCapcut: (words: Word[], settings: Settings) => invoke<Exported>('export_capcut', { words, settings }),
-  exportMp4: (words: Word[], settings: Settings, output: string) => invoke<Exported>('export_mp4', { words, settings, output }),
+  exportCapcut: ({ words, settings, edits }: Doc) => invoke<Exported>('export_capcut', { words, settings, edits }),
+  exportMp4: ({ words, settings, edits }: Doc, output: string) => invoke<Exported>('export_mp4', { words, settings, edits, output }),
   /** Número de la versión nueva o `null`. */
   checkUpdate: () => invoke<string | null>('check_update'),
   /** Si va bien no vuelve: Cortex se reinicia. */

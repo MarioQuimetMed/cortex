@@ -1,19 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { clock, type Montage, type Project, type Word } from '../api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { clock, type Montage, type Project, type Section, type Word } from '../api';
 import type { Player } from '../player';
+import { move, place, snap, toSource, toView, type Span } from '../sections';
 
-interface Props { project: Project; words: Word[]; montage: Montage; player: Player; theme: string }
+interface Props {
+  project: Project; words: Word[]; sections: Section[]; span: Span | null; montage: Montage; player: Player; theme: string;
+  onSpan: (s: Span | null) => void; onEdit: (sections: Section[]) => void;
+}
+
+const RULER = 20;
+/** Franja con los nombres de las secciones, para elegirlas y arrastrarlas. */
+const HEADS = 20;
 
 const STEPS = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 
-/** El original completo: lo que se conserva, lo cortado (rayado en rojo) y lo destacado (amarillo). */
-export function Timeline({ project, words, montage, player, theme }: Props) {
+/** El video completo, en el orden de sus secciones: lo que se conserva, lo cortado (rayado en rojo) y lo destacado (amarillo). */
+export function Timeline({ project, words, sections, span, montage, player, theme, onSpan, onEdit }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [zoom, setZoom] = useState(1);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const { duration } = project.media;
   const full = size.width * zoom;
+  const placed = useMemo(() => place(sections), [sections]);
+  /** Dónde caería lo que se está arrastrando. */
+  const [drop, setDrop] = useState<number | null>(null);
 
   const draw = useCallback(() => {
     const el = canvas.current;
@@ -31,17 +42,22 @@ export function Timeline({ project, words, montage, player, theme }: Props) {
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, width, height);
 
-    const ruler = 20;
+    const ruler = RULER + HEADS;
     const body = height - ruler;
     g.fillStyle = color('--kept');
-    let edge = 0;
     const cuts: [number, number][] = [];
-    for (const { source } of montage.clips) {
-      g.fillRect(x(source.start), ruler, x(source.end) - x(source.start), body);
-      if (source.start > edge) cuts.push([edge, source.start]);
-      edge = source.end;
-    }
-    if (edge < duration - 0.05) cuts.push([edge, duration]);
+    placed.forEach((s, i) => {
+      let edge = s.at;
+      for (const { section, source } of montage.clips) {
+        if (section !== i) continue;
+        const [a, b] = [s.at + source.start - s.start, s.at + source.end - s.start];
+        g.fillRect(x(a), ruler, x(b) - x(a), body);
+        if (a > edge + 0.02) cuts.push([edge, a]);
+        edge = b;
+      }
+      const end = s.at + s.end - s.start;
+      if (edge < end - 0.05) cuts.push([edge, end]);
+    });
     g.strokeStyle = color('--pencil');
     g.lineWidth = 1;
     g.globalAlpha = 0.4;
@@ -63,26 +79,59 @@ export function Timeline({ project, words, montage, player, theme }: Props) {
     g.fillStyle = color('--wave');
     const { peaks } = project;
     for (let p = 0; p < width; p += 3) {
-      const a = Math.floor(((p + left) / full) * peaks.length);
-      const b = Math.max(a + 1, Math.floor(((p + 3 + left) / full) * peaks.length));
+      const from = toSource(placed, ((p + left) / full) * duration) / duration;
+      const a = Math.floor(from * peaks.length);
+      const b = Math.max(a + 1, Math.floor((from + 3 / full) * peaks.length));
       let peak = 0;
       for (let i = a; i < b; i++) peak = Math.max(peak, peaks[i] ?? 0);
       const tall = Math.max(1, peak * (body - 18));
       g.fillRect(p, ruler + (body - tall) / 2, 2, tall);
     }
     g.fillStyle = color('--marker');
-    for (const word of words) if (word.highlight && !word.cut) g.fillRect(x(word.start), height - 6, Math.max(3, x(word.end) - x(word.start)), 6);
+    for (const word of words) {
+      if (word.highlight && !word.cut) g.fillRect(x(toView(placed, word.start)), height - 6, Math.max(3, ((word.end - word.start) / duration) * full), 6);
+    }
+
+    const accent = color('--accent');
+    g.font = '11px "Segoe UI Variable Text", "Segoe UI"';
+    placed.forEach((s, i) => {
+      const [a, b] = [x(s.at), x(s.at + s.end - s.start)];
+      if (b < 0 || a > width) return;
+      const active = span && s.at >= span.from - 0.05 && s.at + s.end - s.start <= span.to + 0.05;
+      g.fillStyle = active ? accent : color('--hover');
+      g.globalAlpha = s.removed && !active ? 0.5 : 1;
+      g.fillRect(a + 1, RULER + 1, Math.max(1, b - a - 2), HEADS - 3);
+      g.save();
+      g.beginPath();
+      g.rect(a + 1, RULER, Math.max(0, b - a - 4), HEADS);
+      g.clip();
+      g.fillStyle = color(active ? '--on-accent' : '--ink');
+      const extra = [s.removed && 'quitada', s.turn && `${s.turn}°`, s.zoom !== 1 && `${Math.round(s.zoom * 100)} %`].filter(Boolean).join(' · ');
+      g.fillText(`${placed.length > 1 ? i + 1 : 'Todo el video'}${extra ? ` · ${extra}` : ''}`, Math.max(a, 0) + 6, RULER + 14);
+      g.restore();
+      g.globalAlpha = 1;
+      if (i) { g.fillStyle = color('--ink'); g.fillRect(Math.round(a), RULER, 1, height - RULER); }
+    });
+    if (span) {
+      const [a, b] = [x(span.from), x(span.to)];
+      g.fillStyle = accent;
+      g.globalAlpha = 0.25;
+      g.fillRect(a, ruler, b - a, body);
+      g.globalAlpha = 1;
+      g.fillRect(a, ruler, 2, body);
+      g.fillRect(b - 2, ruler, 2, body);
+    }
+    if (drop !== null) { g.fillStyle = accent; g.fillRect(x(drop) - 2, RULER, 4, height - RULER); }
 
     const step = STEPS.find((s) => (s / duration) * full >= 64) ?? 1200;
     g.fillStyle = color('--soft');
-    g.font = '11px "Segoe UI Variable Text", "Segoe UI"';
     for (let t = Math.floor(((left / full) * duration) / step) * step; t <= duration && x(t) < width; t += step) {
-      g.fillRect(x(t), ruler - 5, 1, 5);
+      g.fillRect(x(t), RULER - 5, 1, 5);
       g.fillText(step < 1 ? t.toFixed(1) : clock(t), x(t) + 4, 13);
     }
     g.fillStyle = color('--ink');
-    g.fillRect(Math.round(x(player.time)), 0, 2, height);
-  }, [size, full, duration, montage, words, project, player]);
+    g.fillRect(Math.round(x(toView(placed, player.time))), 0, 2, height);
+  }, [size, full, duration, montage, words, project, player, placed, span, drop]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
@@ -96,11 +145,11 @@ export function Timeline({ project, words, montage, player, theme }: Props) {
   useEffect(() => player.subscribe(() => {
     const el = scroller.current;
     if (el && !player.paused && full > el.clientWidth) {
-      const x = (player.time / duration) * full;
+      const x = (toView(placed, player.time) / duration) * full;
       if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth - 40) el.scrollLeft = x - 40;
     }
     draw();
-  }), [player, draw, duration, full]);
+  }), [player, draw, duration, full, placed]);
 
   // React registra `wheel` como pasivo; hace falta uno propio para impedir el zoom de la página.
   const anchor = useRef<{ time: number; x: number } | null>(null);
@@ -122,19 +171,71 @@ export function Timeline({ project, words, montage, player, theme }: Props) {
     draw();
   }, [full, duration, draw]);
 
-  const scrub = (e: React.PointerEvent) => {
+  const at = (e: React.PointerEvent) => {
     const el = scroller.current!;
-    player.seek(((e.clientX - el.getBoundingClientRect().left + el.scrollLeft) / full) * duration);
+    return Math.max(0, Math.min(duration, ((e.clientX - el.getBoundingClientRect().left + el.scrollLeft) / full) * duration));
+  };
+  const seek = (view: number) => player.seek(toSource(placed, view));
+  /** Los cortes atraen el puntero cuando está a pocos puntos. */
+  const near = (view: number) => snap(placed, view, (8 / full) * duration);
+  const drag = useRef<{ kind: 'seek' | 'mark' | 'head'; from: number; x: number; span: Span; moved: boolean } | null>(null);
+
+  const press = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const from = at(e);
+    const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
+    const s = placed.findLast((p) => from >= p.at)!;
+    let own: Span = { from: s.at, to: s.at + s.end - s.start };
+    if (e.shiftKey) drag.current = { kind: 'mark', from: near(from), x: e.clientX, span: own, moved: false };
+    else if (y > RULER && y < RULER + HEADS) {
+      // Si ya hay un tramo elegido se arrastra entero, aunque sea parte de una sección.
+      if (span && from >= span.from && from <= span.to) own = span;
+      drag.current = { kind: 'head', from, x: e.clientX, span: own, moved: false };
+    } else {
+      drag.current = { kind: 'seek', from, x: e.clientX, span: own, moved: false };
+      seek(from);
+    }
+  };
+  const pull = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || !(e.buttons & 1)) return;
+    d.moved ||= Math.abs(e.clientX - d.x) > 4;
+    const to = at(e);
+    if (d.kind === 'seek') seek(to);
+    else if (!d.moved) return;
+    else if (d.kind === 'mark') {
+      const end = near(to);
+      onSpan({ from: Math.min(d.from, end), to: Math.max(d.from, end) });
+      seek(end);
+    } else {
+      const target = near(to);
+      setDrop(target > d.span.from && target < d.span.to ? null : target);
+    }
+  };
+  const release = () => {
+    const d = drag.current;
+    drag.current = null;
+    setDrop(null);
+    if (d?.kind !== 'head') return;
+    if (!d.moved) {
+      // Un segundo toque sobre la misma sección la suelta.
+      const same = span && Math.abs(span.from - d.span.from) < 0.05 && Math.abs(span.to - d.span.to) < 0.05;
+      return onSpan(same ? null : d.span);
+    }
+    if (drop === null) return;
+    const moved = move(sections, d.span, drop);
+    onEdit(moved.sections);
+    onSpan(moved.span);
   };
   return (
     <div
-      className="timeline" ref={scroller} onScroll={draw} tabIndex={0} role="slider" aria-label="Línea de tiempo del video original"
-      aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(player.time)}
-      onPointerDown={(e) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); scrub(e); } }}
-      onPointerMove={(e) => { if (e.buttons & 1) scrub(e); }}
+      className="timeline" ref={scroller} onScroll={draw} tabIndex={0} role="slider" aria-label="Línea de tiempo del video"
+      aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(toView(placed, player.time))}
+      onPointerDown={press} onPointerMove={pull} onPointerUp={release} onPointerCancel={() => { drag.current = null; setDrop(null); }}
       onKeyDown={(e) => {
         const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-        if (step) { e.preventDefault(); e.stopPropagation(); player.seek(player.time + step * (e.shiftKey ? 5 : 1)); }
+        if (step) { e.preventDefault(); e.stopPropagation(); seek(Math.max(0, Math.min(duration, toView(placed, player.time) + step * (e.shiftKey ? 5 : 1)))); }
       }}
     >
       <canvas ref={canvas} style={{ width: size.width, height: size.height }} />

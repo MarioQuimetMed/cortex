@@ -1,5 +1,5 @@
 //! Escribe una carpeta de proyecto que CapCut Desktop puede abrir y editar.
-use crate::{fonts::Font, model::*, sfx::Sound};
+use crate::{captions, model::*, sfx::Sound};
 use serde_json::{json, Map, Value};
 use std::{
     fs,
@@ -65,9 +65,10 @@ impl Builder {
 fn track(kind: &str, name: &str, segments: Vec<Value>) -> Value {
     json!({ "attribute": 0, "flag": 0, "id": id(), "is_default_name": false, "name": name, "segments": segments, "type": kind })
 }
-fn placement(y: f64) -> Value {
-    json!({ "alpha": 1.0, "flip": { "horizontal": false, "vertical": false }, "rotation": 0.0,
-            "scale": { "x": 1.0, "y": 1.0 }, "transform": { "x": 0.0, "y": y } })
+/// La posición va en mitades de pantalla, desde el centro y hacia arriba.
+fn placement(x: f64, y: f64, scale: f64, rotation: f64) -> Value {
+    json!({ "alpha": 1.0, "flip": { "horizontal": false, "vertical": false }, "rotation": rotation,
+            "scale": { "x": scale, "y": scale }, "transform": { "x": x, "y": y } })
 }
 
 fn audio_material(id: &str, name: &str, path: &Path, duration: i64) -> Value {
@@ -88,7 +89,6 @@ pub struct Draft<'a> {
     /// Voz ya limpia: va en su propia pista y el sonido del video queda silenciado, no perdido.
     pub voice: Option<&'a Path>,
     pub sound: Option<(&'a Path, &'a Sound)>,
-    pub font: Option<&'a Font>,
 }
 
 /// Construye el JSON del proyecto. Todos los tiempos van en microsegundos.
@@ -112,6 +112,9 @@ pub fn build(draft: &Draft) -> Value {
     if let Some(path) = draft.voice {
         b.add("audios", audio_material(&voice_id, "Voz limpia", path, video_duration));
     }
+    let [width, height] = montage.canvas;
+    // Para CapCut, tamaño 1 es el video sin girar encajado en el lienzo.
+    let natural = (width as f64 / media.width as f64).min(height as f64 / media.height as f64);
     let mut total = 0;
     let mut segments = vec![];
     let mut voice = vec![];
@@ -119,7 +122,7 @@ pub fn build(draft: &Draft) -> Value {
         let start = us(clip.source.start);
         let duration = us(clip.source.end).min(video_duration) - start;
         segments.push(b.segment(&video_id, total, duration, 0, json!({
-            "source_timerange": { "start": start, "duration": duration }, "clip": placement(0.0),
+            "source_timerange": { "start": start, "duration": duration }, "clip": placement(0.0, 0.0, clip.scale / natural, clip.turn as f64),
             "uniform_scale": { "on": true, "value": 1.0 }, "hdr_settings": { "intensity": 1.0, "mode": 1, "nits": 1000 },
             "volume": if draft.voice.is_some() { 0.0 } else { 1.0 },
         })));
@@ -132,75 +135,86 @@ pub fn build(draft: &Draft) -> Value {
     }
     let mut tracks = vec![track("video", "Video", segments)];
 
-    if !montage.captions.is_empty() {
-        let mut segments = vec![];
-        let mut previous_end = 0;
-        for (index, caption) in montage.captions.iter().enumerate() {
-            let start = us(caption.start).max(previous_end);
+    // Si las palabras van cada una por su cuenta, cada una es un texto; si no, el subtítulo entero es uno solo, más fácil de corregir.
+    let apart = style.layout == Layout::Stack || style.reveal == Reveal::Word || style.highlight_animation.is_some();
+    let em = captions::em(montage.canvas, style);
+    let mut layers: Vec<(i64, Vec<Value>)> = vec![];
+    for (index, caption) in montage.captions.iter().enumerate() {
+        let whole = CaptionWord { start: caption.start, end: caption.end, x: caption.x, y: caption.y, size: em, ..Default::default() };
+        let parts: Vec<(&CaptionWord, &[CaptionWord])> =
+            if apart { caption.words.iter().map(|w| (w, std::slice::from_ref(w))).collect() } else { vec![(&whole, &caption.words[..])] };
+        for (layer, (anchor, words)) in parts.into_iter().enumerate() {
+            if layers.len() == layer {
+                layers.push((0, vec![]));
+            }
+            let timing = captions::timing(style, caption, anchor);
+            let start = us(timing.start).max(layers[layer].0);
             let duration = us(caption.end).min(total) - start;
             if duration <= 0 {
                 continue;
             }
-            previous_end = start + duration;
+            layers[layer].0 = start + duration;
             let mut offset = 0;
             let mut styles = vec![];
-            for (i, w) in caption.words.iter().enumerate() {
+            for (i, w) in words.iter().enumerate() {
                 // CapCut cuenta en unidades UTF-16.
-                let length = w.text.encode_utf16().count() + usize::from(i + 1 < caption.words.len());
+                let length = w.text.encode_utf16().count() + usize::from(i + 1 < words.len());
                 let mut part = json!({
                     "range": [offset, offset + length],
                     "fill": { "alpha": 1.0, "content": { "render_type": "solid", "solid": {
                         "alpha": 1.0, "color": unit(if w.highlight { &style.highlight_color } else { &style.color }) } } },
-                    "size": if w.highlight { (style.size * 11.5).round() / 10.0 } else { style.size },
+                    "size": (style.size * w.size / em * 10.0).round() / 10.0,
                     "bold": false, "italic": false, "underline": false,
-                    "strokes": [{ "content": { "solid": { "alpha": 1.0, "color": unit(&style.stroke_color) } }, "width": 0.08 }],
+                    "strokes": [],
                 });
-                if let Some(font) = draft.font {
+                if style.stroke > 0.0 {
+                    part["strokes"] = json!([{ "content": { "solid": { "alpha": 1.0, "color": unit(&style.stroke_color) } }, "width": 0.08 * style.stroke }]);
+                }
+                if let Some(font) = captions::font(style, w.highlight) {
                     part["font"] = json!({ "id": "", "path": slashes(&font.path()) });
                 }
                 styles.push(part);
                 offset += length;
             }
-            let text: Vec<&str> = caption.words.iter().map(|w| w.text.as_str()).collect();
+            let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
             let text_id = id();
             b.add("texts", json!({
                 "id": text_id, "type": "subtitle", "alignment": 1, "typesetting": 0, "check_flag": 15, "global_alpha": 1.0,
                 "letter_spacing": 0.0, "line_spacing": 0.02, "line_feed": 1, "line_max_width": 0.82, "force_apply_line_max_width": false,
                 "content": json!({ "styles": styles, "text": text.join(" ") }).to_string(),
             }));
-            let mut segment = b.segment(&text_id, start, duration, 15000, json!({
-                "source_timerange": null, "clip": placement(style.position_y), "uniform_scale": { "on": true, "value": 1.0 },
+            let across = |x: f64| x / width as f64 * 2.0 - 1.0;
+            let up = |y: f64| 1.0 - y / height as f64 * 2.0;
+            let mut segment = b.segment(&text_id, start, duration, 15000 + layer as i64, json!({
+                "source_timerange": null, "clip": placement(across(anchor.x), up(anchor.y), 1.0, 0.0), "uniform_scale": { "on": true, "value": 1.0 },
             }));
-            // Desde fuera, CapCut solo deja animar la posición y el tamaño de un texto, no su opacidad.
-            let (dx, dy) = style.animation.offset(index);
-            let curve = |at: f64, shift: f64| {
-                let length = Animation::seconds(duration as f64 / 1e6);
-                (0..=Animation::STEPS).map(|i| {
-                    let progress = i as f64 / Animation::STEPS as f64;
-                    // La posición va en mitades de pantalla.
-                    (us(length * progress), at + shift * 2.0 * Animation::remaining(progress))
-                }).collect::<Vec<_>>()
-            };
-            let movement = if style.animation == Animation::Pop && duration > 180_000 {
-                Some(("UNIFORM_SCALE", vec![(0, 0.8), (80_000, 1.07), (160_000, 1.0)]))
-            } else if dx != 0.0 {
-                Some(("KFTypePositionX", curve(0.0, dx)))
-            } else if dy != 0.0 {
-                Some(("KFTypePositionY", curve(style.position_y, dy)))
-            } else {
-                None
-            };
-            if let Some((property, points)) = movement {
-                let points: Vec<Value> = points.iter().map(|(time, value)| json!({
+            // Desde fuera, CapCut deja animar la posición, el tamaño y el giro de un texto, pero no su opacidad, el brillo ni el desenfoque.
+            let poses: Vec<(i64, captions::Pose)> = captions::breakpoints(&timing).into_iter()
+                .map(|t| ((us(t) - start).clamp(0, duration), captions::pose(style, montage.canvas, caption, index, anchor, t))).collect();
+            let mut movements = vec![];
+            let properties: [(&str, &dyn Fn(&captions::Pose) -> f64); 4] = [
+                ("KFTypePositionX", &|p| across(p.x)),
+                ("KFTypePositionY", &|p| up(p.y)),
+                ("UNIFORM_SCALE", &|p| p.scale),
+                ("KFTypeRotation", &|p| p.angle),
+            ];
+            for (property, value) in properties {
+                let rest = value(&captions::Pose { x: anchor.x, y: anchor.y, scale: 1.0, angle: 0.0, alpha: 1.0, blur: 0.0 });
+                if poses.iter().all(|(_, p)| (value(p) - rest).abs() < 1e-6) {
+                    continue;
+                }
+                let points: Vec<Value> = poses.iter().map(|(time, p)| json!({
                     "curveType": "Line", "graphID": "", "left_control": { "x": 0.0, "y": 0.0 },
-                    "right_control": { "x": 0.0, "y": 0.0 }, "id": id(), "time_offset": time, "values": [value],
+                    "right_control": { "x": 0.0, "y": 0.0 }, "id": id(), "time_offset": time, "values": [value(p)],
                 })).collect();
-                segment["common_keyframes"] =
-                    json!([{ "id": id(), "material_id": "", "property_type": property, "keyframe_list": points }]);
+                movements.push(json!({ "id": id(), "material_id": "", "property_type": property, "keyframe_list": points }));
             }
-            segments.push(segment);
+            segment["common_keyframes"] = json!(movements);
+            layers[layer].1.push(segment);
         }
-        tracks.push(track("text", "Subtítulos", segments));
+    }
+    for (i, (_, segments)) in layers.into_iter().enumerate().filter(|(_, l)| !l.1.is_empty()) {
+        tracks.push(track("text", &if i == 0 { "Subtítulos".to_string() } else { format!("Subtítulos {}", i + 1) }, segments));
     }
 
     if !voice.is_empty() {
@@ -228,7 +242,7 @@ pub fn build(draft: &Draft) -> Value {
 
     let platform = json!({ "app_id": 359289, "app_source": "cc", "app_version": "6.7.0", "os": "windows" });
     json!({
-        "canvas_config": { "background": null, "height": media.height, "ratio": "original", "width": media.width },
+        "canvas_config": { "background": null, "height": height, "ratio": "original", "width": width },
         "color_space": 0,
         "config": {
             "adjust_max_index": 1, "attachment_info": [], "combination_max_index": 1, "export_range": null,
