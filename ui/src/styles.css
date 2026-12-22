@@ -91,7 +91,7 @@ progress { width: 160px; height: 6px; }
 .word.selected { background: color-mix(in srgb, var(--accent) 28%, var(--sheet)); color: var(--ink); }
 .word.now { box-shadow: inset 0 -3px color-mix(in srgb, var(--accent) 65%, var(--ink)); }
 .word { cursor: text; }
-.words .act { position: absolute; z-index: 1; display: flex; padding: 3px; gap: 2px; border: 1px solid var(--soft); border-radius: 6px; background: var(--panel); }
+.words .act { position: absolute; z-index: 1; display: flex; flex-wrap: wrap; width: max-content; max-width: calc(100% - 16px); padding: 3px; gap: 2px; border: 1px solid var(--soft); border-radius: 6px; background: var(--panel); }
 .words .act button { border-color: transparent; background: none; padding: 0 8px; }
 .words .act button:hover { background: var(--hover); }
 .why { margin-left: 8px; font-size: 12px; color: var(--pencil); }

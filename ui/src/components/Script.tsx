@@ -234,8 +234,8 @@ export function Script({ words, player, finding, range, onRange, onEdit, onRemov
               <button onClick={() => onRemove(range!)} title="También con Supr">{isRemoved(picked) ? <RotateCcw /> : <Trash2 />}{isRemoved(picked) ? 'Recuperar' : 'Quitar'}</button>
               <button onClick={() => highlight(range!)} title="También con D"><Highlighter />{picked.every((w) => w.highlight) ? 'No destacar' : 'Destacar'}</button>
               <button onClick={() => correct(range!)} title="También con doble clic"><PencilLine />Corregir</button>
-              <button onClick={() => add(range!, -1)} aria-label="Añadir palabra antes" title="Añadir palabra antes"><Plus />Antes</button>
-              <button onClick={() => add(range!, 1)} aria-label="Añadir palabra después" title="Añadir palabra después"><Plus />Después</button>
+              <button onClick={() => add(range!, -1)} aria-label="Añadir palabra antes" title="Añadir palabra antes"><Plus />Añadir antes</button>
+              <button onClick={() => add(range!, 1)} aria-label="Añadir palabra después" title="Añadir palabra después"><Plus />Añadir después</button>
             </div>
           )}
         </div>
