@@ -43,7 +43,7 @@ try {
     return result.result.value;
   };
   const until = async (what, expression) => {
-    for (let i = 0; i < 60; i++) { if (await js(expression).catch(() => false)) return; // la ventana puede estar recargándose
+    for (let i = 0; i < 60; i++) { if (await js(`Boolean(${expression})`).catch(() => false)) return; // la ventana puede estar recargándose
       await sleep(500); }
     throw new Error(`No ocurrió: ${what}. En pantalla: ${await js('document.body.innerText')}`);
   };
