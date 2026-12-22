@@ -1,0 +1,462 @@
+//! Puente entre la ventana y el motor.
+use crate::{capcut, ffmpeg, fonts, model::*, render, repeats, sfx, speech, timeline, whisper};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::UNIX_EPOCH,
+};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+#[derive(Default)]
+struct Shared {
+    cancel: AtomicBool,
+    busy: AtomicBool,
+    current: Mutex<Option<Project>>,
+    /// Cargar el modelo tarda segundos; se conserva entre videos.
+    transcriber: Mutex<Option<Arc<whisper::Transcriber>>>,
+    pending: Mutex<Option<String>>,
+}
+
+type AppState<'a> = State<'a, Arc<Shared>>;
+
+/// Impide dos trabajos pesados a la vez y libera el turno al terminar, pase lo que pase.
+struct Turn(Arc<Shared>);
+impl Turn {
+    fn take(shared: &Arc<Shared>) -> Result<Self> {
+        if shared.busy.swap(true, Ordering::SeqCst) {
+            return Err("Ya hay un trabajo en marcha. Espera a que termine o cancélalo.".into());
+        }
+        shared.cancel.store(false, Ordering::SeqCst);
+        Ok(Self(shared.clone()))
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::SeqCst);
+    }
+}
+
+fn report(app: &AppHandle, step: &str, progress: f64) {
+    let _ = app.emit("progress", json!({ "step": step, "progress": progress }));
+}
+
+/// Ejecuta un trabajo fuera del hilo de la ventana.
+async fn background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| format!("Error interno: {e}"))?
+}
+
+// ---------- Proyectos en disco ----------
+
+fn projects_dir() -> PathBuf {
+    ffmpeg::data_dir().join("projects")
+}
+fn project_dir(id: &str) -> Result<PathBuf> {
+    uuid::Uuid::parse_str(id).map_err(|_| "Proyecto no válido.".to_string())?;
+    Ok(projects_dir().join(id))
+}
+fn save(project: &Project) -> Result<()> {
+    let path = project_dir(&project.id)?.join("project.json");
+    let partial = path.with_extension("part");
+    let text = serde_json::to_string(project).map_err(|e| e.to_string())?;
+    fs::write(&partial, text)
+        .and_then(|_| fs::rename(&partial, &path))
+        .map_err(|e| format!("No se pudo guardar el proyecto: {e}"))
+}
+fn load(id: &str) -> Result<Project> {
+    let text = fs::read_to_string(project_dir(id)?.join("project.json")).map_err(|_| "Ese proyecto ya no existe.")?;
+    serde_json::from_str(&text).map_err(|_| "El proyecto está dañado y no se puede abrir.".into())
+}
+
+/// La ventana solo puede leer los archivos que se autorizan aquí.
+fn allow(app: &AppHandle, path: impl AsRef<Path>) {
+    let _ = app.asset_protocol_scope().allow_file(path);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Recent {
+    id: String,
+    name: String,
+    duration: f64,
+    source: String,
+    available: bool,
+    thumbnail: Option<PathBuf>,
+    modified: u64,
+}
+
+// ---------- Órdenes de la ventana ----------
+
+#[tauri::command]
+fn app_info(app: AppHandle, state: AppState) -> Result<Value> {
+    let folder = ffmpeg::data_dir().join("sfx");
+    fs::create_dir_all(&folder).map_err(|e| format!("No se pudo crear la carpeta de datos: {e}"))?;
+    let mut sounds = vec![];
+    for s in &sfx::SOUNDS {
+        let path = folder.join(format!("{}.wav", s.id));
+        if !path.exists() {
+            sfx::write_wav(&path, &sfx::samples(s), 1)?;
+        }
+        allow(&app, &path);
+        sounds.push(json!({ "id": s.id, "label": s.label, "path": path }));
+    }
+    Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "capcut": capcut::projects_folder().is_some(),
+        "modelReady": whisper::model_ready(),
+        "modelSize": whisper::MODEL_SIZE,
+        "fonts": fonts::available(),
+        "sounds": sounds,
+        "accent": accent_color(),
+        "defaults": default_settings(),
+        "pending": state.pending.lock().unwrap().take(),
+    }))
+}
+
+/// Color de énfasis elegido en Windows.
+fn accent_color() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey("Software\\Microsoft\\Windows\\DWM").ok()?;
+        let abgr: u32 = key.get_value("AccentColor").ok()?;
+        let [r, g, b, _] = abgr.to_le_bytes();
+        Some(format!("#{r:02x}{g:02x}{b:02x}"))
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Los últimos ajustes usados sirven de punto de partida para el siguiente video.
+fn default_settings() -> Settings {
+    fs::read_to_string(ffmpeg::data_dir().join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn show_window(window: WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+#[tauri::command]
+fn list_projects(app: AppHandle) -> Vec<Recent> {
+    let mut found: Vec<Recent> = fs::read_dir(projects_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let project = load(&entry.file_name().to_string_lossy()).ok()?;
+            let modified = fs::metadata(entry.path().join("project.json")).ok()?.modified().ok()?;
+            let thumbnail = Some(entry.path().join("miniatura.jpg")).filter(|p| p.exists());
+            if let Some(t) = &thumbnail {
+                allow(&app, t);
+            }
+            Some(Recent {
+                available: Path::new(&project.source).exists(),
+                id: project.id,
+                name: project.name,
+                duration: project.media.duration,
+                source: project.source,
+                thumbnail,
+                modified: modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
+            })
+        })
+        .collect();
+    found.sort_by_key(|r| std::cmp::Reverse(r.modified));
+    found
+}
+
+/// Quita el proyecto de la lista. El video original no se toca.
+#[tauri::command]
+fn delete_project(id: String) -> Result<()> {
+    let folder = project_dir(&id)?;
+    fs::remove_dir_all(folder).map_err(|e| format!("No se pudo quitar el proyecto: {e}"))
+}
+
+fn activate(app: &AppHandle, shared: &Shared, project: Project) -> Project {
+    allow(app, project.preview.as_deref().unwrap_or(&project.source));
+    *shared.current.lock().unwrap() = Some(project.clone());
+    project
+}
+
+#[tauri::command]
+fn open_project(app: AppHandle, state: AppState, id: String) -> Result<Project> {
+    let project = load(&id)?;
+    if !Path::new(&project.source).exists() {
+        return Err(format!("No se encuentra el video original: {}. Si lo moviste, devuélvelo a esa carpeta.", project.source));
+    }
+    Ok(activate(&app, &state, project))
+}
+
+#[tauri::command]
+async fn create_project(app: AppHandle, state: AppState<'_>, path: String, language: String) -> Result<Project> {
+    if !["es", "en", "pt"].contains(&language.as_str()) {
+        return Err("Idioma no admitido.".into());
+    }
+    let shared = state.inner().clone();
+    let turn = Turn::take(&shared)?;
+    background(move || {
+        let _turn = turn;
+        let id = uuid::Uuid::new_v4().to_string();
+        let folder = project_dir(&id)?;
+        fs::create_dir_all(&folder).map_err(|e| format!("No se pudo crear el proyecto: {e}"))?;
+        analyze(&app, &shared, &id, Path::new(&path), &language)
+            .and_then(|project| save(&project).map(|_| activate(&app, &shared, project)))
+            .inspect_err(|_| {
+                let _ = fs::remove_dir_all(&folder);
+            })
+    })
+    .await
+}
+
+fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: &str) -> Result<Project> {
+    let cancel = &shared.cancel;
+    let folder = project_dir(id)?;
+    report(app, "Leyendo el video", 0.0);
+    let probe = ffmpeg::probe(source)?;
+    let media = probe.media;
+    let _ = ffmpeg::thumbnail(source, &media, &folder.join("miniatura.jpg")); // sin miniatura también se puede trabajar
+
+    let preview = if probe.needs_proxy {
+        let output = folder.join("vista.mp4");
+        ffmpeg::make_proxy(source, &media, &output, cancel, |p| report(app, "Preparando la vista previa", p * 0.3))?;
+        Some(output.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let base = if preview.is_some() { 0.3 } else { 0.02 };
+
+    let (mut speech_found, mut words, mut peaks) = (vec![], vec![], vec![]);
+    if media.has_audio {
+        report(app, "Escuchando el audio", base);
+        let pcm = ffmpeg::extract_pcm(source, speech::RATE, 1, ",highpass=f=80")?;
+        speech_found = speech::detect(&pcm);
+        peaks = speech::waveform(&pcm, 2400);
+        let spans = speech::transcription_spans(&speech_found);
+        if !spans.is_empty() {
+            report(app, "Cargando el modelo de voz", base + 0.02);
+            let model = {
+                let mut slot = shared.transcriber.lock().unwrap();
+                match &*slot {
+                    Some(t) => t.clone(),
+                    None => slot.insert(Arc::new(whisper::Transcriber::load(&whisper::model_path())?)).clone(),
+                }
+            };
+            report(app, "Transcribiendo", base + 0.06);
+            let raw = model.transcribe(&pcm, &speech_found, &spans, language, cancel, |p| {
+                report(app, "Transcribiendo", base + 0.06 + p * (0.93 - base));
+            })?;
+            words = repeats::to_words(raw, &spans.iter().map(|s| s.start).collect::<Vec<_>>());
+            repeats::mark_repeats(&mut words);
+            timeline::auto_highlight(&mut words);
+        }
+    }
+    Ok(Project {
+        id: id.into(),
+        name: source.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        source: source.to_string_lossy().into_owned(),
+        preview,
+        media,
+        speech: speech_found,
+        words,
+        peaks,
+        settings: default_settings(),
+    })
+}
+
+fn with_current<T>(shared: &Shared, work: impl FnOnce(&mut Project) -> Result<T>) -> Result<T> {
+    let mut guard = shared.current.lock().unwrap();
+    work(guard.as_mut().ok_or("No hay ningún proyecto abierto.")?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Computed {
+    #[serde(flatten)]
+    montage: Montage,
+    /// Altura del texto respecto a la del video.
+    font_scale: f64,
+}
+
+#[tauri::command]
+fn compute(state: AppState, words: Vec<Word>, settings: Settings) -> Result<Computed> {
+    with_current(&state, |p| {
+        Ok(Computed {
+            montage: timeline::build_montage(&words, &p.speech, &p.media, &settings),
+            font_scale: render::font_scale(&p.media, &settings.style),
+        })
+    })
+}
+
+#[tauri::command]
+fn save_project(state: AppState, id: String, words: Vec<Word>, settings: Settings) -> Result<()> {
+    with_current(&state, |p| {
+        if p.id != id {
+            return Ok(()); // guardado tardío de un proyecto ya cerrado
+        }
+        p.words = words;
+        p.settings = settings;
+        let _ = fs::write(ffmpeg::data_dir().join("settings.json"), serde_json::to_string(&p.settings).unwrap_or_default());
+        save(p)
+    })
+}
+
+#[tauri::command]
+fn auto_highlight(mut words: Vec<Word>) -> Vec<Word> {
+    timeline::auto_highlight(&mut words);
+    words
+}
+
+#[tauri::command]
+async fn download_model(app: AppHandle, state: AppState<'_>) -> Result<()> {
+    let shared = state.inner().clone();
+    let turn = Turn::take(&shared)?;
+    background(move || {
+        let _turn = turn;
+        let mut shown = -1.0;
+        whisper::download(&shared.cancel, |p| {
+            if p - shown >= 0.002 || p >= 1.0 {
+                shown = p;
+                report(&app, "Descargando el modelo de voz", p);
+            }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel(state: AppState) {
+    state.cancel.store(true, Ordering::SeqCst);
+}
+
+fn prepare(shared: &Shared, words: &[Word], settings: &Settings) -> Result<(Project, Montage)> {
+    let project = with_current(shared, |p| Ok(p.clone()))?;
+    let montage = timeline::build_montage(words, &project.speech, &project.media, settings);
+    if montage.clips.is_empty() {
+        return Err("No queda nada que exportar. Recupera alguna frase.".into());
+    }
+    if !Path::new(&project.source).exists() {
+        return Err(format!("No se encuentra el video original: {}", project.source));
+    }
+    Ok((project, montage))
+}
+
+#[tauri::command]
+async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings) -> Result<Value> {
+    let shared = state.inner().clone();
+    let turn = Turn::take(&shared)?;
+    background(move || {
+        let _turn = turn;
+        let root = capcut::projects_folder().ok_or("No se encontró CapCut Desktop. Instálalo, ábrelo una vez y vuelve a exportar.")?;
+        let (project, montage) = prepare(&shared, &words, &settings)?;
+        let sound = sfx::find(&settings.sfx);
+        let folder = capcut::write(
+            &root,
+            capcut::Draft {
+                name: &project.name,
+                media: &project.media,
+                montage: &montage,
+                settings: &settings,
+                video: Path::new(&project.source),
+                sound: sound.map(|s| (Path::new(""), s)),
+                font: fonts::find(&settings.style.font),
+            },
+            |path| sound.map_or(Ok(()), |s| sfx::write_wav(path, &sfx::samples(s), 1)),
+        )?;
+        Ok(json!({ "path": folder, "name": folder.file_name().unwrap_or_default().to_string_lossy() }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, settings: Settings, output: PathBuf) -> Result<Value> {
+    let shared = state.inner().clone();
+    let turn = Turn::take(&shared)?;
+    background(move || {
+        let _turn = turn;
+        let (project, montage) = prepare(&shared, &words, &settings)?;
+        if Path::new(&project.source) == output {
+            return Err("Elige otro nombre: ese es el video original.".into());
+        }
+        let work = project_dir(&project.id)?.join("exportacion");
+        let job = render::Job {
+            source: Path::new(&project.source),
+            media: &project.media,
+            montage: &montage,
+            settings: &settings,
+            font: fonts::find(&settings.style.font),
+            output: &output,
+        };
+        let result = render::export(&job, &work, &shared.cancel, |p| report(&app, "Exportando el MP4", p));
+        let _ = fs::remove_dir_all(&work);
+        result.map(|_| json!({ "path": output, "name": output.file_name().unwrap_or_default().to_string_lossy() }))
+    })
+    .await
+}
+
+/// Muestra un archivo o carpeta en el Explorador.
+#[tauri::command]
+fn reveal(path: PathBuf) -> Result<()> {
+    if !path.exists() {
+        return Err("Ese archivo ya no existe.".into());
+    }
+    let mut command = std::process::Command::new("explorer.exe");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.raw_arg(format!("/select,\"{}\"", path.display()));
+    }
+    command.spawn().map(|_| ()).map_err(|e| format!("No se pudo abrir el Explorador: {e}"))
+}
+
+#[tauri::command]
+fn licenses() -> &'static str {
+    include_str!("../licencias.txt")
+}
+
+fn video_argument(args: impl Iterator<Item = String>) -> Option<String> {
+    args.skip(1).find(|a| Path::new(a).is_file())
+}
+
+pub fn run() {
+    if tauri::webview_version().is_err() {
+        rfd::MessageDialog::new()
+            .set_title("Cortex")
+            .set_level(rfd::MessageLevel::Error)
+            .set_description("Falta Microsoft Edge WebView2, un componente gratuito de Windows.\n\nDescárgalo en https://go.microsoft.com/fwlink/p/?LinkId=2124703 y vuelve a abrir Cortex.")
+            .show();
+        return;
+    }
+    let shared = Arc::new(Shared::default());
+    *shared.pending.lock().unwrap() = video_argument(std::env::args());
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Some(path) = video_argument(args.into_iter()) {
+                let _ = app.emit("open-file", path);
+            }
+        }))
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE)
+                .build(),
+        )
+        .plugin(tauri_plugin_dialog::init())
+        .manage(shared)
+        .invoke_handler(tauri::generate_handler![
+            app_info, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
+            auto_highlight, download_model, cancel, export_capcut, export_mp4, reveal, licenses
+        ])
+        .run(tauri::generate_context!())
+        .expect("no se pudo iniciar Cortex");
+}

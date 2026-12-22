@@ -1,0 +1,11 @@
+# Un ejecutable autónomo: sin depender de los redistribuibles de Visual C++.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Whisper se compila para cualquier procesador con AVX2 (2013 en adelante), no solo para el de este equipo.
+[env]
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
+GGML_NATIVE = "OFF"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"

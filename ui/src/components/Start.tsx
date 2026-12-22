@@ -1,0 +1,57 @@
+import { ask } from '@tauri-apps/plugin-dialog';
+import { Film, FolderOpen, X } from 'lucide-react';
+import { api, clock, fileUrl, type AppInfo, type Recent } from '../api';
+
+interface Props {
+  info: AppInfo; recents: Recent[]; language: string; dragging: boolean;
+  onLanguage: (l: string) => void; onPick: () => void; onOpen: (id: string) => void; onChanged: () => void; onModel: () => void;
+}
+
+const when = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+export function Start({ info, recents, language, dragging, onLanguage, onPick, onOpen, onChanged, onModel }: Props) {
+  const remove = async (r: Recent) => {
+    const yes = await ask(`Se quitarán los cortes y correcciones de «${r.name}». El video original no se toca.`, {
+      title: 'Quitar proyecto', kind: 'warning', okLabel: 'Quitar', cancelLabel: 'Conservar',
+    });
+    if (yes) { await api.remove(r.id); onChanged(); }
+  };
+  return (
+    <main className="start">
+      <section className={`drop ${dragging ? 'over' : ''}`}>
+        <h1>Suelta un video para empezar</h1>
+        <p>Cortex quita los silencios y las tomas repetidas, y escribe los subtítulos. El video no sale de tu computadora.</p>
+        <div className="row">
+          <button className="primary" autoFocus onClick={onPick}><FolderOpen />Abrir video</button>
+          <label>Se habla en{' '}
+            <select value={language} onChange={(e) => onLanguage(e.target.value)}>
+              <option value="es">español</option><option value="en">inglés</option><option value="pt">portugués</option>
+            </select>
+          </label>
+        </div>
+        {!info.modelReady && (
+          <div className="model">
+            <p><b>Falta el modelo de voz.</b> Se descarga una sola vez ({Math.round(info.modelSize / 1e6)} MB) y después Cortex funciona sin internet.</p>
+            <button onClick={onModel}>Descargar ahora</button>
+          </div>
+        )}
+      </section>
+      <section className="recents">
+        <h2>Recientes</h2>
+        {recents.length === 0 && <p className="soft">Aquí aparecerán los videos que abras.</p>}
+        <ul>
+          {recents.map((r) => (
+            <li key={r.id}>
+              <button className="recent" disabled={!r.available} onClick={() => onOpen(r.id)} title={r.source}>
+                <span className="thumb">{r.thumbnail ? <img src={fileUrl(r.thumbnail)} alt="" /> : <Film />}</span>
+                <span className="name">{r.name}</span>
+                <span className="soft">{r.available ? `${clock(r.duration)} · ${when.format(r.modified)}` : 'No se encuentra el video'}</span>
+              </button>
+              <button className="icon" onClick={() => remove(r)} aria-label={`Quitar ${r.name}`} title="Quitar de la lista"><X /></button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </main>
+  );
+}

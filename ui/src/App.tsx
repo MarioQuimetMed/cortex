@@ -1,0 +1,345 @@
+import { listen } from '@tauri-apps/api/event';
+import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { message, open as pickFile, save as pickTarget } from '@tauri-apps/plugin-dialog';
+import {
+  CircleAlert, CircleCheck, FolderOpen, Highlighter, House, PencilLine, Redo2, Scissors, Settings2, Share, Undo2, WandSparkles, X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Montage, type Project, type Recent, type Settings, type Word } from './api';
+import { Inspector } from './components/Inspector';
+import { Preview } from './components/Preview';
+import { Script, type Tool } from './components/Script';
+import { Splitter, usePanelSize } from './components/Splitter';
+import { Start } from './components/Start';
+import { Timeline } from './components/Timeline';
+import { useHistory } from './history';
+import { Player } from './player';
+
+type Theme = 'system' | 'light' | 'dark';
+interface Work { step: string; progress: number; stopping?: boolean }
+interface Notice { kind: 'error' | 'done'; text: string; path?: string }
+
+const EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi'];
+const TOOLS: { id: Tool; label: string; key: string; icon: typeof Scissors }[] = [
+  { id: 'cut', label: 'Cortar', key: '1', icon: Scissors },
+  { id: 'highlight', label: 'Destacar', key: '2', icon: Highlighter },
+  { id: 'edit', label: 'Corregir', key: '3', icon: PencilLine },
+];
+const player = new Player();
+const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function useTheme() {
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('theme') as Theme) ?? 'system');
+  const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  useEffect(() => {
+    localStorage.setItem('theme', theme);
+    void getCurrentWindow().setTheme(theme === 'system' ? null : theme);
+    const query = matchMedia('(prefers-color-scheme: dark)');
+    const update = () => setDark(theme === 'system' ? query.matches : theme === 'dark');
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, [theme]);
+  const shown = dark ? 'dark' : 'light';
+  document.documentElement.dataset.theme = shown;
+  return { theme, setTheme, shown };
+}
+
+/** Texto legible sobre el color de énfasis que haya elegido la persona. */
+function applyAccent(hex: string | null) {
+  if (!hex) return;
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  const root = document.documentElement.style;
+  root.setProperty('--accent', hex);
+  root.setProperty('--on-accent', 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? '#101417' : '#ffffff');
+}
+
+export function App() {
+  const { theme, setTheme, shown } = useTheme();
+  const [info, setInfo] = useState<AppInfo | null>(null);
+  const [recents, setRecents] = useState<Recent[]>([]);
+  const [project, setProject] = useState<Project | null>(null);
+  const [montage, setMontage] = useState<Montage | null>(null);
+  const [work, setWork] = useState<Work | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [language, setLanguage] = useState(() => localStorage.getItem('language') ?? 'es');
+  const [tool, setTool] = useState<Tool>('cut');
+  const [finding, setFinding] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const { doc, canUndo, canRedo, reset, change, undo, redo } = useHistory();
+  const side = usePanelSize('side', 360, 260, () => innerWidth - 420);
+  const bottom = usePanelSize('bottom', 132, 90, () => innerHeight * 0.4);
+  const settingsHeight = usePanelSize('settings', 330, 140, () => innerHeight - 380);
+  const [, resized] = useState(0);
+
+  const refresh = useCallback(() => { api.recents().then(setRecents, (e) => setNotice({ kind: 'error', text: text(e) })); }, []);
+  const fail = useCallback((e: unknown) => { if (text(e) !== CANCELLED) setNotice({ kind: 'error', text: text(e) }); }, []);
+
+  /** Ejecuta un trabajo largo con su avance en pantalla. */
+  const running = useRef(false);
+  const run = useCallback(async <T,>(step: string, job: () => Promise<T>): Promise<T | undefined> => {
+    if (running.current) return undefined;
+    running.current = true;
+    setNotice(null);
+    setWork({ step, progress: 0 });
+    try { return await job(); } catch (e) { fail(e); return undefined; } finally { running.current = false; setWork(null); }
+  }, [fail]);
+
+  const downloadModel = useCallback(() => run('Descargando el modelo de voz', async () => {
+    await api.downloadModel();
+    setInfo(await api.info());
+    return true;
+  }), [run]);
+
+  const show = useCallback((p: Project) => {
+    player.montage = { clips: [], captions: [], sounds: [], duration: 0, fontScale: 0 };
+    setMontage(null);
+    setProject(p);
+    reset({ words: p.words, settings: p.settings });
+    setTool('cut');
+    setFinding(false);
+  }, [reset]);
+
+  const infoRef = useRef(info);
+  infoRef.current = info;
+  const create = useCallback(async (path: string) => {
+    if (!EXTENSIONS.includes(path.split('.').pop()!.toLowerCase())) {
+      setNotice({ kind: 'error', text: 'Ese archivo no es un video compatible. Usa MP4, MOV, MKV, WebM o AVI.' });
+      return;
+    }
+    if (!infoRef.current?.modelReady && !(await downloadModel())) return;
+    const p = await run('Leyendo el video', () => api.create(path, localStorage.getItem('language') ?? 'es'));
+    if (p) show(p);
+  }, [run, show, downloadModel]);
+
+  const pick = useCallback(async () => {
+    const path = await pickFile({ title: 'Abrir video', filters: [{ name: 'Videos', extensions: EXTENSIONS }] });
+    if (path) await create(path);
+  }, [create]);
+
+  const home = useCallback(() => {
+    setProject(null);
+    reset(null);
+    setNotice(null);
+    refresh();
+  }, [reset, refresh]);
+
+  // Arranque
+  useEffect(() => {
+    api.info().then((i) => {
+      applyAccent(i.accent);
+      setInfo(i);
+      infoRef.current = i;
+      if (i.pending) void create(i.pending);
+    }, fail).finally(() => requestAnimationFrame(() => void api.show()));
+    refresh();
+    const stops = [
+      listen<Work>('progress', (e) => setWork((w) => (w ? { ...w, ...e.payload } : w))),
+      listen<string>('open-file', (e) => void create(e.payload)),
+      getCurrentWebview().onDragDropEvent((e) => {
+        setDragging(e.payload.type === 'enter' || e.payload.type === 'over');
+        if (e.payload.type === 'drop' && e.payload.paths[0]) void create(e.payload.paths[0]);
+      }),
+    ];
+    const onResize = () => resized((n) => n + 1);
+    addEventListener('resize', onResize);
+    return () => { stops.forEach((s) => void s.then((f) => f())); removeEventListener('resize', onResize); };
+  }, [create, fail, refresh]);
+
+  useEffect(() => { void getCurrentWindow().setTitle(project ? `${project.name} - Cortex` : 'Cortex'); }, [project]);
+
+  // Montaje: lo calcula el motor en cada cambio; solo vale la última respuesta.
+  const request = useRef(0);
+  useEffect(() => {
+    if (!project || !doc) return;
+    const n = ++request.current;
+    api.compute(doc.words, doc.settings).then((m) => {
+      if (n !== request.current) return;
+      player.montage = m;
+      setMontage(m);
+    }, fail);
+  }, [project, doc, fail]);
+  useEffect(() => {
+    if (!project || !doc) return;
+    const timer = setTimeout(() => api.save(project.id, doc.words, doc.settings).catch(fail), 700);
+    return () => clearTimeout(timer);
+  }, [project, doc, fail]);
+
+  const sound = info?.sounds.find((s) => s.id === doc?.settings.sfx);
+  player.sound = sound && doc ? { url: fileUrl(sound.path), volume: doc.settings.sfxVolume } : null;
+  const font = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.font) ?? info?.fonts[0], [info, doc]);
+
+  const editWords = useCallback((edit: (w: Word[]) => Word[]) => change((d) => ({ ...d, words: edit(d.words) })), [change]);
+  const autoHighlight = async () => {
+    if (doc) { const words = await api.autoHighlight(doc.words); editWords(() => words); }
+  };
+
+  // Exportar
+  const finish = (r: Exported | undefined, done: string) => { if (r) setNotice({ kind: 'done', text: done.replace('%', r.name), path: r.path }); };
+  const exportMp4 = async () => {
+    if (!project || !doc) return;
+    const target = await pickTarget({
+      title: 'Exportar MP4', defaultPath: project.source.replace(/\.[^.\\/]+$/, ' (editado).mp4'), filters: [{ name: 'Video MP4', extensions: ['mp4'] }],
+    });
+    if (target) finish(await run('Exportando el MP4', () => api.exportMp4(doc.words, doc.settings, target)), '%: video exportado.');
+  };
+  const exportCapcut = async () => {
+    if (doc) finish(await run('Creando el proyecto de CapCut', () => api.exportCapcut(doc.words, doc.settings)), '«%» ya está en los proyectos de CapCut. Si CapCut estaba abierto, reinícialo para verlo.');
+  };
+  const canExport = Boolean(project && montage?.clips.length && !work);
+  const exportMenu = async () => {
+    if (!canExport) return;
+    const menu = await Menu.new({
+      items: [
+        await MenuItem.new({ text: 'Video MP4…', action: () => void exportMp4() }),
+        await MenuItem.new({ text: 'Proyecto editable de CapCut', action: () => void exportCapcut() }),
+      ],
+    });
+    await menu.popup();
+  };
+  const optionsMenu = async () => {
+    const choice = (id: Theme, label: string) => CheckMenuItem.new({ text: label, checked: theme === id, action: () => setTheme(id) });
+    const menu = await Menu.new({
+      items: await Promise.all([
+        choice('system', 'Tema de Windows'), choice('light', 'Tema claro'), choice('dark', 'Tema oscuro'),
+        PredefinedMenuItem.new({ item: 'Separator' }),
+        MenuItem.new({ text: 'Acerca de Cortex', action: async () => { await message(`Cortex ${info?.version}\n\n${await api.licenses()}`, { title: 'Acerca de Cortex' }); } }),
+      ]),
+    });
+    await menu.popup();
+  };
+  const stop = () => { setWork((w) => w && { ...w, stopping: true }); void api.cancel(); };
+
+  // Atajos. La referencia evita volver a registrar el evento en cada cambio.
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e) => {
+    const target = e.target as HTMLElement;
+    const typing = target.matches('input:not([type=range],[type=checkbox],[type=radio],[type=color])');
+    const run = (action: () => void) => { e.preventDefault(); action(); };
+    if (e.ctrlKey && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'o') return run(() => void pick());
+      if (!project || typing) return;
+      if (key === 'e') return run(() => void exportMenu());
+      if (key === 'f') return run(() => setFinding(true));
+      if (key === 'y' || (key === 'z' && e.shiftKey)) return run(redo);
+      if (key === 'z') return run(undo);
+      return;
+    }
+    if (e.key === 'Escape') { setNotice(null); return; }
+    if (!project || typing || e.altKey) return;
+    if (e.key === ' ' && !target.matches('button, select, input')) return run(player.toggle);
+    const chosen = TOOLS.find((t) => t.key === e.key);
+    if (chosen && !target.matches('select')) run(() => setTool(chosen.id));
+  };
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => keys.current(e);
+    const menu = (e: MouseEvent) => { if (!(e.target as HTMLElement).matches('input')) e.preventDefault(); };
+    addEventListener('keydown', down);
+    addEventListener('contextmenu', menu);
+    return () => { removeEventListener('keydown', down); removeEventListener('contextmenu', menu); };
+  }, []);
+
+  if (!info) return notice ? <NoticeBar notice={notice} onClose={() => setNotice(null)} /> : null;
+
+  const editor = project && doc;
+  const busyScreen = work && !editor;
+  return (
+    <div className="app">
+      {editor && (
+        <header className="toolbar">
+          <button className="icon" onClick={home} disabled={Boolean(work)} aria-label="Inicio" title="Inicio"><House /></button>
+          <button className="icon" onClick={() => void pick()} disabled={Boolean(work)} aria-label="Abrir video" title="Abrir video (Ctrl+O)"><FolderOpen /></button>
+          <span className="gap" />
+          <button className="icon" onClick={undo} disabled={!canUndo} aria-label="Deshacer" title="Deshacer (Ctrl+Z)"><Undo2 /></button>
+          <button className="icon" onClick={redo} disabled={!canRedo} aria-label="Rehacer" title="Rehacer (Ctrl+Y)"><Redo2 /></button>
+          <span className="gap" />
+          <div className="segmented" role="radiogroup" aria-label="Herramienta">
+            {TOOLS.map(({ id, label, key, icon: Icon }) => (
+              <label key={id} title={`${label} (${key})`}>
+                <input type="radio" name="tool" checked={tool === id} onChange={() => setTool(id)} /><Icon />{label}
+              </label>
+            ))}
+          </div>
+          <button onClick={() => void autoHighlight()} disabled={!doc.words.length} title="Vuelve a elegir las palabras destacadas"><WandSparkles /><span className="wide-only">Destacar solo</span></button>
+          <span className="fill" />
+          <button className="icon" onClick={() => void optionsMenu()} aria-label="Opciones" title="Opciones"><Settings2 /></button>
+          <button className="primary" onClick={() => void exportMenu()} disabled={!canExport} title="Exportar (Ctrl+E)"><Share />Exportar</button>
+        </header>
+      )}
+
+      {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
+
+      {busyScreen ? (
+        <main className="busy" aria-live="polite">
+          <h1>{work.stopping ? 'Cancelando' : work.step}</h1>
+          <progress max={1} value={work.progress} aria-label={work.step} />
+          <p className="digits soft">{Math.round(work.progress * 100)} %</p>
+          <button onClick={stop} disabled={work.stopping}>Cancelar</button>
+        </main>
+      ) : !editor ? (
+        <>
+          <Start
+            info={info} recents={recents} language={language} dragging={dragging}
+            onLanguage={(l) => { setLanguage(l); localStorage.setItem('language', l); }}
+            onPick={() => void pick()} onOpen={(id) => { setNotice(null); api.open(id).then(show, fail); }} onChanged={refresh} onModel={() => void downloadModel()}
+          />
+          <button className="icon corner" onClick={() => void optionsMenu()} aria-label="Opciones" title="Opciones"><Settings2 /></button>
+        </>
+      ) : (
+        <>
+          <div className="desk">
+            <Script words={doc.words} tool={tool} player={player} finding={finding} onEdit={editWords} onCloseFind={() => setFinding(false)} />
+            <Splitter panel={side} axis="x" label="Ancho del guion" />
+            <div className="side" style={{ width: side.size }}>
+              {montage ? (
+                <Preview key={project.id} project={project} settings={doc.settings} montage={montage} font={font} player={player} onError={(m) => setNotice({ kind: 'error', text: m })} />
+              ) : <section className="preview" />}
+              <Splitter panel={settingsHeight} axis="y" label="Alto de los ajustes" />
+              <div className="settings" style={{ height: settingsHeight.size }}>
+                <Inspector info={info} settings={doc.settings} onTrySound={player.playSound} onChange={(settings: Settings, key) => change((d) => ({ ...d, settings }), key)} />
+              </div>
+            </div>
+          </div>
+          <Splitter panel={bottom} axis="y" label="Alto de la línea de tiempo" />
+          <div className="bottom" style={{ height: bottom.size }}>
+            {montage && <Timeline project={project} words={doc.words} montage={montage} player={player} theme={shown} />}
+          </div>
+          <footer className="status">
+            {montage && (
+              <span className="digits">
+                {clock(project.media.duration)} → <b>{clock(montage.duration)}</b>
+                <span className="soft">{` · ${montage.clips.length} clips · ${montage.captions.length} subtítulos · ${montage.sounds.length} sonidos`}</span>
+              </span>
+            )}
+            <span className="fill" />
+            {work && (
+              <>
+                <span aria-live="polite">{work.stopping ? 'Cancelando' : work.step}</span>
+                <progress max={1} value={work.progress} aria-label={work.step} />
+                <span className="digits">{Math.round(work.progress * 100)} %</span>
+                <button onClick={stop} disabled={work.stopping}>Cancelar</button>
+              </>
+            )}
+          </footer>
+        </>
+      )}
+    </div>
+  );
+}
+
+function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => void }) {
+  return (
+    <div className="notice" role={notice.kind === 'error' ? 'alert' : 'status'}>
+      {notice.kind === 'error' ? <CircleAlert /> : <CircleCheck />}
+      <span>{notice.text}</span>
+      {notice.path && <button onClick={() => void api.reveal(notice.path!)}>Mostrar en la carpeta</button>}
+      <button className="icon" onClick={onClose} aria-label="Cerrar aviso" title="Cerrar"><X /></button>
+    </div>
+  );
+}

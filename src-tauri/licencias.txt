@@ -1,0 +1,17 @@
+Cortex incluye o usa estos componentes:
+
+FFmpeg 9.0.2 (compilación «essentials» de gyan.dev). Licencia GPL v3 o posterior.
+  Código fuente: https://ffmpeg.org/download.html y https://github.com/GyanD/codexffmpeg/releases
+  Texto de la licencia: https://www.gnu.org/licenses/gpl-3.0.html
+  Cortex lo ejecuta como un programa independiente.
+
+whisper.cpp. Licencia MIT. https://github.com/ggml-org/whisper.cpp
+Modelo Whisper large-v3-turbo, de OpenAI. Licencia MIT. https://github.com/openai/whisper
+Tauri. Licencias MIT y Apache 2.0. https://tauri.app
+React. Licencia MIT. https://react.dev
+Lucide. Licencia ISC. https://lucide.dev
+
+La estructura del proyecto de CapCut sigue la documentada por pyCapCut:
+  https://github.com/GuanYixuan/pyCapCut
+
+CapCut es una marca de su propietario. Cortex no está afiliado a CapCut.

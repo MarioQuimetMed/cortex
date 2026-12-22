@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RitmoCut</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/web/style.css">
+</head>
+<body data-view="start">
+  <header>
+    <strong class="brand">Ritmo<span>Cut</span></strong>
+    <span id="file-name"></span>
+    <button id="new-video" class="quiet editor-only">Abrir otro video</button>
+    <button id="export" class="primary editor-only">Exportar a CapCut</button>
+  </header>
+  <p id="notice" role="status" hidden></p>
+
+  <main id="start">
+    <label id="drop">
+      <input id="file" type="file" accept="video/*,.mkv,.mov">
+      <b>Arrastra tu video aquí</b>
+      <span>o haz clic para elegirlo. MP4, MOV, MKV, WebM o AVI.</span>
+    </label>
+    <label class="field">Idioma del video
+      <select id="language"><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
+    </label>
+    <p class="hint">El video no sale de tu computadora.</p>
+  </main>
+
+  <main id="working">
+    <h1 id="step">Leyendo el video</h1>
+    <progress id="progress" max="100" value="0"></progress>
+    <p class="hint">La duración depende de tu procesador: suele ser menor que la del propio video.</p>
+  </main>
+
+  <main id="editor">
+    <aside id="settings">
+      <fieldset>
+        <legend>Silencios</legend>
+        <div class="segmented" id="pace">
+          <label><input type="radio" name="pace" value="off">No</label>
+          <label><input type="radio" name="pace" value="soft">Suave</label>
+          <label><input type="radio" name="pace" value="normal">Normal</label>
+          <label><input type="radio" name="pace" value="aggressive">Rápido</label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Subtítulos</legend>
+        <label class="check"><input type="checkbox" id="subtitles">Incluir subtítulos</label>
+        <label class="field">Fuente <select id="font"></select></label>
+        <label class="field">Palabras por línea <input type="range" id="maxWords" min="1" max="7"><output></output></label>
+        <label class="field">Tamaño <input type="range" id="size" min="5" max="24"><output></output></label>
+        <label class="field">Altura <input type="range" id="positionY" min="-0.9" max="0.9" step="0.05"></label>
+        <div class="colors">
+          <label><input type="color" id="color">Texto</label>
+          <label><input type="color" id="highlightColor">Destacado</label>
+          <label><input type="color" id="strokeColor">Borde</label>
+        </div>
+        <label class="check"><input type="checkbox" id="uppercase">Mayúsculas</label>
+        <label class="check"><input type="checkbox" id="animate">Animar la entrada</label>
+      </fieldset>
+      <fieldset>
+        <legend>Sonido en palabras destacadas</legend>
+        <label class="field">Efecto <select id="sfx"><option value="none">Ninguno</option></select></label>
+        <label class="field">Volumen <input type="range" id="sfxVolume" min="0" max="1" step="0.05"></label>
+        <button id="try-sound" class="quiet">Escuchar</button>
+      </fieldset>
+    </aside>
+
+    <section id="script-panel" aria-label="Guion">
+      <div class="toolbar">
+        <div class="segmented" id="tool">
+          <label><input type="radio" name="tool" value="cut" checked>Cortar</label>
+          <label><input type="radio" name="tool" value="highlight">Destacar</label>
+          <label><input type="radio" name="tool" value="edit">Corregir</label>
+        </div>
+        <span id="tool-hint"></span>
+        <button id="auto-highlight" class="quiet">Destacar automáticamente</button>
+      </div>
+      <div id="script"></div>
+    </section>
+
+    <section id="preview" aria-label="Vista previa">
+      <div id="stage"><video id="video" playsinline preload="auto"></video><div id="caption"></div></div>
+      <div class="transport"><button id="play">Reproducir</button><span id="time"></span></div>
+      <p id="summary"></p>
+    </section>
+
+    <canvas id="wave" aria-label="Línea de tiempo: las zonas claras se cortan"></canvas>
+  </main>
+
+  <dialog id="exported">
+    <h2 id="exported-title"></h2>
+    <p id="exported-text"></p>
+    <code id="exported-path"></code>
+    <form method="dialog"><button class="primary">Entendido</button></form>
+  </dialog>
+  <script type="module" src="/web/app.ts"></script>
+</body>
+</html>
