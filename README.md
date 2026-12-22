@@ -29,9 +29,12 @@ GitHub Actions compila cada cambio en `main`. Para publicar en Releases, sube la
 y `src-tauri/tauri.conf.json`, guarda el cambio y crea la etiqueta con el mismo número:
 
 ```powershell
+git push origin main
 git tag v0.3.0
 git push origin v0.3.0
 ```
+
+La etiqueta espera a que termine la compilación de `main` y publica ese mismo `Cortex.exe`, sin compilar otra vez.
 
 ## Dónde está cada cosa
 
