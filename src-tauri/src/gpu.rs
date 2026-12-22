@@ -23,24 +23,48 @@ unsafe extern "system" fn outdated_version(version: *mut u32) -> i32 {
     0
 }
 
-/// Sustituye la función homónima de `vulkan-1.lib`, la única que whisper.cpp enlaza. Con la original,
-/// Cortex.exe ni siquiera abriría en un equipo sin `vulkan-1.dll`; esta la busca al usarla.
-///
+/// Busca una función en el Vulkan del equipo, si lo tiene.
+unsafe fn installed(name: &CStr) -> Proc {
+    static MODULE: OnceLock<usize> = OnceLock::new();
+    let module = *MODULE.get_or_init(|| {
+        const SYSTEM32: u32 = 0x800;
+        let dll: Vec<u16> = "vulkan-1.dll\0".encode_utf16().collect();
+        LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), SYSTEM32) as usize
+    });
+    if module == 0 { None } else { GetProcAddress(module as *mut c_void, name.as_ptr()) }
+}
+
+// Estas tres funciones sustituyen a las de `vulkan-1.lib`, las únicas que whisper.cpp enlaza. Con las originales,
+// Cortex.exe ni siquiera abriría en un equipo sin `vulkan-1.dll`; estas la buscan al usarlas.
+
+/// # Safety
+/// La llama whisper.cpp con los argumentos que define Vulkan, y solo si encontró una tarjeta.
+#[no_mangle]
+#[allow(non_snake_case)]
+pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(device: *mut c_void, features: *mut c_void) {
+    static REAL: OnceLock<Proc> = OnceLock::new();
+    let real = REAL.get_or_init(|| installed(c"vkGetPhysicalDeviceFeatures2")).expect("Vulkan 1.1");
+    std::mem::transmute::<unsafe extern "system" fn(), unsafe extern "system" fn(*mut c_void, *mut c_void)>(real)(device, features)
+}
+
+/// # Safety
+/// La llama whisper.cpp con los argumentos que define Vulkan, y solo si encontró una tarjeta.
+#[no_mangle]
+#[allow(non_snake_case)]
+pub unsafe extern "system" fn vkCmdCopyBuffer(commands: *mut c_void, from: u64, to: u64, count: u32, regions: *const c_void) {
+    type Copy = unsafe extern "system" fn(*mut c_void, u64, u64, u32, *const c_void);
+    static REAL: OnceLock<Proc> = OnceLock::new();
+    let real = REAL.get_or_init(|| installed(c"vkCmdCopyBuffer")).expect("Vulkan 1.0");
+    std::mem::transmute::<unsafe extern "system" fn(), Copy>(real)(commands, from, to, count, regions)
+}
+
 /// # Safety
 /// La llama whisper.cpp con los argumentos que define Vulkan.
 #[no_mangle]
 #[allow(non_snake_case)]
 pub unsafe extern "system" fn vkGetInstanceProcAddr(instance: *mut c_void, name: *const c_char) -> Proc {
     static REAL: OnceLock<Option<GetProc>> = OnceLock::new();
-    let real = REAL.get_or_init(|| {
-        const SYSTEM32: u32 = 0x800;
-        let dll: Vec<u16> = "vulkan-1.dll\0".encode_utf16().collect();
-        let module = LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), SYSTEM32);
-        if module.is_null() {
-            return None;
-        }
-        std::mem::transmute::<Proc, Option<GetProc>>(GetProcAddress(module, c"vkGetInstanceProcAddr".as_ptr()))
-    });
+    let real = REAL.get_or_init(|| std::mem::transmute::<Proc, Option<GetProc>>(installed(c"vkGetInstanceProcAddr")));
     let found = real.and_then(|get| get(instance, name));
     if found.is_none() && CStr::from_ptr(name) == c"vkEnumerateInstanceVersion" {
         return std::mem::transmute::<unsafe extern "system" fn(*mut u32) -> i32, Proc>(outdated_version);

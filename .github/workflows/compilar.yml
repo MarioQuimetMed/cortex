@@ -114,6 +114,16 @@ jobs:
         if: matrix.tarea == 'ejecutable'
         run: npm run build
 
+      # Esta máquina no tiene vulkan-1.dll: si Cortex abre aquí, abre en un equipo sin tarjeta compatible.
+      - name: Abrir Cortex sin Vulkan
+        if: matrix.tarea == 'ejecutable'
+        shell: pwsh
+        run: |
+          if (Test-Path C:\Windows\System32\vulkan-1.dll) { throw "Esta máquina ya tiene Vulkan y la prueba no sirve." }
+          $app = Start-Process .\Cortex.exe -PassThru
+          if ($app.WaitForExit(10000)) { throw ("Cortex se cerró al abrir (0x{0:X8})." -f $app.ExitCode) }
+          Stop-Process $app
+
       - if: matrix.tarea == 'ejecutable'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
