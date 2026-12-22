@@ -192,6 +192,10 @@ fn main() {
 
     if cfg!(target_os = "windows") {
         config.cxxflag("/utf-8");
+        // Cortex: el paquete `cmake` quita las opciones propias de Release y con MSVC Whisper quedaba sin optimizar,
+        // unas diez veces más lento en el procesador.
+        config.define("CMAKE_C_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG");
+        config.define("CMAKE_CXX_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG");
         println!("cargo:rustc-link-lib=advapi32");
     }
 

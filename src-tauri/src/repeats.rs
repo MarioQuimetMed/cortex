@@ -29,17 +29,25 @@ pub fn by_span(texts: Vec<(String, f64)>, spans: &[Interval]) -> Vec<Vec<(String
 
 /// Da principio y fin a las palabras de un tramo. La primera empieza con él.
 pub fn place(texts: &[(String, f64)], span: &Interval, speech: &[Interval]) -> Vec<RawWord> {
-    let mut words: Vec<RawWord> = vec![];
-    let mut cursor = span.start;
-    for (i, (text, time)) in texts.iter().enumerate() {
-        let start = if i == 0 { span.start } else { time.clamp(cursor, span.end) };
-        let next = texts.get(i + 1).map_or(span.end, |(_, t)| t.clamp(start, span.end));
+    // Whisper a veces sitúa las últimas palabras cuando ya hay silencio: se les hace un hueco mínimo antes del final.
+    let least = (0.08f64).min((span.end - span.start) / texts.len().max(1) as f64);
+    let mut starts: Vec<f64> = texts.iter().map(|(_, time)| *time).collect();
+    for i in 0..starts.len() {
+        starts[i] = if i == 0 { span.start } else { starts[i].max(starts[i - 1] + least) };
+    }
+    let mut limit = span.end;
+    for start in starts.iter_mut().rev() {
+        *start = start.min(limit - least).max(span.start);
+        limit = *start;
+    }
+    let word = |(i, (text, _)): (usize, &(String, f64))| {
+        let start = starts[i];
+        let next = starts.get(i + 1).copied().unwrap_or(span.end);
         // La palabra termina donde empieza el silencio, si lo hay antes de la siguiente.
         let end = speech.iter().map(|s| s.end).find(|e| *e > start + 0.05 && *e < next).unwrap_or(next);
-        words.push(RawWord { text: text.clone(), start, end: end.max(start) });
-        cursor = start;
-    }
-    words
+        RawWord { text: text.clone(), start, end }
+    };
+    texts.iter().enumerate().map(word).collect()
 }
 
 /// Agrupa las palabras en frases, por pausas y por puntuación.

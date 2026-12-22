@@ -44,7 +44,7 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
-# Copia de whisper-rs-sys 0.15.0 con dos cambios: en ggml-vulkan/vulkan-shaders/rte.glsl y en build.rs,
-# que no enlaza vulkan-1 (ver src/gpu.rs).
+# Copia de whisper-rs-sys 0.15.0 con cambios en ggml-vulkan/vulkan-shaders/rte.glsl y en build.rs:
+# compila optimizado y no enlaza vulkan-1 (ver src/gpu.rs).
 [patch.crates-io]
 whisper-rs-sys = { path = "vendor/whisper-rs-sys" }

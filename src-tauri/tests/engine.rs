@@ -416,4 +416,9 @@ fn cada_palabra_vuelve_a_su_tramo() {
     let words = place(&found[1], &spans[1], &spans);
     assert_eq!((words[0].start, words[0].end, words[1].end), (4.0, 4.5, 5.0));
     assert_eq!(place(&found[2], &spans[2], &spans)[0].start, 7.0);
+    // Las que Whisper oye tarde caben antes del final, en orden y sin quedar en cero.
+    let late = [("como", 4.2), ("mínimo", 5.3), ("dos", 5.4)].map(|(t, s)| (t.to_string(), s));
+    let words = place(&late, &spans[1], &spans);
+    assert!(words.iter().all(|w| w.end - w.start > 0.07 && w.end <= 5.0), "{words:?}");
+    assert!(words.windows(2).all(|w| w[0].end <= w[1].start + 1e-9), "{words:?}");
 }
