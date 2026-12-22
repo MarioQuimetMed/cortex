@@ -1,0 +1,121 @@
+# Compila Cortex en cada cambio. Con una etiqueta (v0.3.0, por ejemplo) además lo publica en Releases.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  FFMPEG: 9.0.2
+  FFMPEG_ZIP_SHA256: 60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba
+  VULKAN: 1.4.370.0
+  VULKAN_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+
+jobs:
+  compilar:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Comprobar que la etiqueta coincide con la versión
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "La etiqueta es $env:GITHUB_REF_NAME, pero la app es la versión $version." }
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Descargar FFmpeg
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          curl.exe -fsSL --retry 3 -o $zip "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG/ffmpeg-$env:FFMPEG-essentials_build.zip"
+          if ((Get-FileHash $zip).Hash -ne $env:FFMPEG_ZIP_SHA256) { throw "FFmpeg no es el esperado." }
+          Expand-Archive $zip "$env:RUNNER_TEMP\ffmpeg"
+          New-Item -ItemType Directory -Force src-tauri/bin | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\ffmpeg\*\bin\ffmpeg.exe" src-tauri/bin/ffmpeg.exe
+
+      - name: Recuperar el SDK de Vulkan
+        id: vulkan
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\VulkanSDK\${{ env.VULKAN }}
+          key: vulkan-${{ env.VULKAN }}
+
+      - name: Instalar el SDK de Vulkan
+        if: steps.vulkan.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\vulkan.exe"
+          curl.exe -fsSL --retry 3 -o $setup "https://sdk.lunarg.com/sdk/download/$env:VULKAN/windows/vulkansdk-windows-X64-$env:VULKAN.exe"
+          if ((Get-FileHash $setup).Hash -ne $env:VULKAN_SHA256) { throw "El SDK de Vulkan no es el esperado." }
+          Start-Process $setup -Wait -ArgumentList "--root C:\VulkanSDK\$env:VULKAN --accept-licenses --default-answer --confirm-command install"
+
+      - name: Preparar Vulkan
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\VulkanSDK\$env:VULKAN\Bin\glslc.exe")) { throw "No se instaló el SDK de Vulkan." }
+          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\$env:VULKAN\Bin" >> $env:GITHUB_PATH
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> ../t
+          cache-on-failure: true
+
+      - run: npm ci
+      - run: npm run ui:build
+
+      - name: Pruebas
+        run: npm test
+
+      - name: Compilar
+        run: npm run build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Cortex
+          path: Cortex.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  publicar:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: compilar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Cortex
+
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum Cortex.exe > Cortex.exe.sha256
+          cat > notas.md <<'FIN'
+          Descarga **Cortex.exe** y ábrelo con doble clic: no se instala. Funciona en Windows 10 y 11 de 64 bits.
+
+          - La primera vez descarga el modelo de voz (574 MB). Después funciona sin internet.
+          - Windows puede avisar de que no conoce la app, porque no lleva firma digital: elige **Más información** y **Ejecutar de todas formas**.
+          FIN
+          gh release create "$GITHUB_REF_NAME" Cortex.exe Cortex.exe.sha256 --verify-tag --title "Cortex $GITHUB_REF_NAME" --notes-file notas.md --generate-notes

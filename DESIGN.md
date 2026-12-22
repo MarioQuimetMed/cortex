@@ -67,7 +67,7 @@ Cada vista contempla carga (con progreso y cancelar), vacío (qué hacer) y erro
 ## Movimiento
 
 Solo el de los subtítulos en la vista previa, porque es contenido. La interfaz cambia sin transiciones.
-Se respeta la preferencia de Windows de reducir animaciones.
+Se ven aunque Windows tenga las animaciones desactivadas: así saldrán en el video.
 
 ## Convenciones de Windows
 

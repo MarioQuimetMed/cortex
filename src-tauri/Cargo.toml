@@ -1,6 +1,6 @@
 [package]
 name = "cortex"
-version = "0.2.0"
+version = "0.3.0"
 description = "Corta silencios y repeticiones, subtitula y exporta a CapCut o MP4. Todo en local."
 edition = "2021"
 rust-version = "1.88"
@@ -23,12 +23,13 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 regex = "1"
 unicode-normalization = "0.1"
-whisper-rs = "0.16"
+whisper-rs = { version = "0.16", features = ["vulkan", "raw-api"] }
 ureq = "3"
 sha2 = "0.10"
 zstd = "0.14"
 ttf-parser = "0.25"
 dirs = "6"
+nnnoiseless = { version = "0.5", default-features = false }
 rfd = "0.18"
 
 [target.'cfg(windows)'.dependencies]
@@ -42,4 +43,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
-panic = "abort"
+
+# Copia de whisper-rs-sys 0.15.0 con un solo cambio, en ggml-vulkan/vulkan-shaders/rte.glsl.
+[patch.crates-io]
+whisper-rs-sys = { path = "vendor/whisper-rs-sys" }

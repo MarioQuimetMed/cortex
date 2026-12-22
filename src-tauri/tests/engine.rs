@@ -1,4 +1,4 @@
-use cortex_lib::{capcut, ffmpeg, fonts, model::*, render, repeats::*, sfx, speech, timeline::*};
+use cortex_lib::{capcut, ffmpeg, fillers, fonts, model::*, render, repeats::*, sfx, speech, timeline::*, voice};
 use std::path::Path;
 
 /// Cada palabra dura 0,3 s y cada frase va seguida de 1 s de silencio.
@@ -114,7 +114,7 @@ fn proyecto_de_capcut_coherente() {
     let (media, settings) = (media(duration, 30000.0 / 1001.0), Settings::default());
     let montage = build_montage(&words, &speech, &media, &settings);
     let draft = capcut::build(&capcut::Draft {
-        name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("C:\\a\\v.mp4"),
+        name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("C:\\a\\v.mp4"), voice: None,
         sound: sfx::find("pop").map(|s| (Path::new("C:\\a\\pop.wav"), s)), font: fonts::find("arial-black"),
     });
     let tracks = draft["tracks"].as_array().unwrap();
@@ -178,4 +178,167 @@ fn subtitulos_quemados_escapan_las_llaves() {
     let ass = render::subtitles(&media, &montage, &Settings::default().style, None);
     assert!(ass.contains("(mundo)") && ass.contains("\\c&H4AE1FF&"));
     assert_eq!(ass.matches("Dialogue:").count(), 1);
+}
+#[test]
+fn las_animaciones_terminan_en_su_sitio_y_no_dejan_huecos() {
+    let (words, speech, duration) = script(&["uno dos tres cuatro cinco seis", "siete ocho nueve"]);
+    let media = media(duration, 30.0);
+    let moves = regex::Regex::new(r"Dialogue: 0,0:00:([\d.]+),0:00:([\d.]+),.*?\\(?:pos|move)\(([-\d.]+),([-\d.]+)").unwrap();
+    for (animation, starts, property) in [
+        (Animation::None, [(540.0, 1344.0); 2], None),
+        (Animation::Fade, [(540.0, 1344.0); 2], None),
+        (Animation::Left, [(345.6, 1344.0); 2], Some("KFTypePositionX")),
+        (Animation::Right, [(734.4, 1344.0); 2], Some("KFTypePositionX")),
+        (Animation::Alternate, [(345.6, 1344.0), (734.4, 1344.0)], Some("KFTypePositionX")),
+        (Animation::Up, [(540.0, 1478.4); 2], Some("KFTypePositionY")),
+        (Animation::Down, [(540.0, 1209.6); 2], Some("KFTypePositionY")),
+    ] {
+        let mut settings = Settings::default();
+        settings.style.animation = animation;
+        let montage = build_montage(&words, &speech, &media, &settings);
+        let ass = render::subtitles(&media, &montage, &settings.style, None);
+        let lines: Vec<[f64; 4]> = moves.captures_iter(&ass).map(|c| [1, 2, 3, 4].map(|i| c[i].parse().unwrap())).collect();
+        for (index, caption) in montage.captions.iter().enumerate() {
+            let own: Vec<_> = lines.iter().filter(|l| l[0] >= caption.start - 0.006 && l[1] <= caption.end + 0.006).collect();
+            assert_eq!((own[0][2], own[0][3]), starts[index % 2], "{animation:?}");
+            assert_eq!((own[own.len() - 1][2], own[own.len() - 1][3]), (540.0, 1344.0));
+            assert!(own.windows(2).all(|w| w[0][1] == w[1][0]) && (own[own.len() - 1][1] - caption.end).abs() < 0.006, "{animation:?}");
+        }
+        let draft = capcut::build(&capcut::Draft {
+            name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("C:\\a\\v.mp4"), voice: None, sound: None, font: None,
+        });
+        for segment in draft["tracks"][1]["segments"].as_array().unwrap() {
+            let keyframes = segment["common_keyframes"].as_array().unwrap();
+            assert_eq!(keyframes.first().map(|k| k["property_type"].as_str().unwrap()), property);
+            if let Some(k) = keyframes.first() {
+                let last = k["keyframe_list"].as_array().unwrap().last().unwrap()["values"][0].as_f64().unwrap();
+                assert_eq!(last, if property == Some("KFTypePositionX") { 0.0 } else { settings.style.position_y });
+            }
+        }
+    }
+}
+#[test]
+fn abre_ajustes_guardados_antes_de_las_animaciones() {
+    let read = |json: &str| serde_json::from_str::<Style>(json).unwrap().animation;
+    assert_eq!(read(r#"{"animate":false}"#), Animation::None);
+    assert_eq!(read(r#"{"animate":true}"#), Animation::Pop);
+    assert_eq!(read(r#"{"animation":"left"}"#), Animation::Left);
+    assert_eq!(read("{}"), Animation::Pop);
+    assert!(serde_json::to_string(&Style::default()).unwrap().contains(r#""animation":"pop""#));
+}
+
+/// Tono con forma de frase: 2 s de sonido y 1 s de pausa con un poco de ruido.
+fn phrases(volumes: &[f32]) -> Vec<f32> {
+    let mut seed = 1u32;
+    (0..volumes.len() * 144_000).flat_map(|i| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = (seed as f32 / u32::MAX as f32 - 0.5) * 0.004;
+        let tone = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * volumes[i / 144_000];
+        let s = noise + if i % 144_000 < 96_000 { tone } else { 0.0 };
+        [s, s]
+    }).collect()
+}
+#[test]
+fn volumen_parejo_acerca_las_frases_y_no_sube_las_pausas() {
+    let settings = Settings { level: true, ..Default::default() };
+    let mut samples = phrases(&[0.05, 0.12, 0.05, 0.12]);
+    let before = samples.clone();
+    voice::process(&mut samples, &settings, &Default::default());
+    assert_eq!(samples.len(), before.len());
+    let rms = |s: &[f32], from: f64| {
+        let part = &s[(from * 96_000.0) as usize..((from + 0.5) * 96_000.0) as usize];
+        20.0 * (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt().log10()
+    };
+    let gap = |s: &[f32]| rms(s, 3.8) - rms(s, 0.8);
+    assert!(gap(&samples) < gap(&before) * 0.6, "{} {}", gap(&before), gap(&samples));
+    assert!((voice::loudness(&samples).unwrap() + 14.0).abs() < 0.7, "{:?}", voice::loudness(&samples));
+    assert!(rms(&samples, 0.8) - rms(&samples, 2.3) > rms(&before, 0.8) - rms(&before, 2.3) - 3.0, "sube el ruido de las pausas");
+    assert!(samples.iter().all(|s| s.abs() <= 0.85));
+}
+#[test]
+fn el_volumen_se_mide_como_en_la_norma() {
+    // Un tono de 997 Hz a -23 dBFS en los dos canales mide -23 LUFS (EBU Tech 3341).
+    let amplitude = 10f32.powf(-23.0 / 20.0);
+    let tone: Vec<f32> = (0..480_000).flat_map(|i| [(i as f32 * 997.0 * std::f32::consts::TAU / 48_000.0).sin() * amplitude; 2]).collect();
+    assert!((voice::loudness(&tone).unwrap() + 23.0).abs() < 0.1);
+    assert!(voice::loudness(&[0.0; 96_000]).is_none());
+}
+#[test]
+fn sin_voz_o_sin_ajustes_el_audio_no_cambia() {
+    let mut silence = vec![0.0; 96_000];
+    voice::process(&mut silence, &Settings { level: true, denoise: Denoise::Strong, ..Default::default() }, &Default::default());
+    assert!(silence.iter().all(|s| s.abs() < 1e-4));
+    let mut samples = phrases(&[0.3]);
+    let before = samples.clone();
+    voice::process(&mut samples, &Settings::default(), &Default::default());
+    assert_eq!(samples, before);
+}
+#[test]
+fn el_limitador_frena_sin_tocar_lo_que_cabe() {
+    let mut samples = phrases(&[0.5]);
+    samples[100_000] = 3.0;
+    let before = samples.clone();
+    voice::limit(&mut samples, 0.9);
+    assert!(samples.iter().all(|s| s.abs() <= 0.9));
+    assert_eq!(samples[..90_000], before[..90_000]);
+}
+#[test]
+fn capcut_recibe_la_voz_en_su_pista_y_silencia_el_video() {
+    let (words, speech, duration) = script(&["uno dos tres", "cuatro cinco"]);
+    let (media, settings) = (media(duration, 30.0), Settings::default());
+    let montage = build_montage(&words, &speech, &media, &settings);
+    let draft = capcut::build(&capcut::Draft {
+        name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("v.mp4"),
+        voice: Some(Path::new("C:\\a\\voz.wav")), sound: None, font: None,
+    });
+    let segments = |name: &str| draft["tracks"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap()["segments"].as_array().unwrap().clone();
+    let (video, voice) = (segments("Video"), segments("Voz"));
+    assert!(!voice.is_empty() && video.len() == voice.len());
+    for (v, a) in video.iter().zip(&voice) {
+        assert_eq!((&v["target_timerange"], &v["source_timerange"]), (&a["target_timerange"], &a["source_timerange"]));
+        assert_eq!((v["volume"].as_f64(), a["volume"].as_f64()), (Some(0.0), Some(1.0)));
+    }
+    assert_eq!(draft["materials"]["audios"][0]["path"], "C:/a/voz.wav");
+}
+
+/// Marca muletillas y repeticiones como la app y devuelve lo que se conserva.
+fn clean(phrases: &[&str], language: &str) -> String {
+    let mut words = script(phrases).0;
+    words.iter_mut().for_each(|w| w.cut = None);
+    fillers::mark_fillers(&mut words, language);
+    mark_repeats(&mut words);
+    words.iter().filter(|w| w.cut.is_none()).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+}
+#[test]
+fn quita_muletillas_y_titubeos() {
+    for (said, expected) in [
+        ("Eh, hoy vamos a hablar", "hoy vamos a hablar"),
+        ("La primera es, e, el precio", "La primera es, el precio"),
+        ("Yo creo que, mmm, deberíamos empezar", "Yo creo que, deberíamos empezar"),
+        ("una sugerencia o algún, este, como un promedio", "una sugerencia o algún, como un promedio"),
+        ("Es fácil, o sea, cualquiera puede", "Es fácil, cualquiera puede"),
+        ("Este, eh, no sé", "no sé"),
+        ("existe un, un, una sugerencia", "existe un, una sugerencia"),
+        ("Me gusta de de verdad", "Me gusta de verdad"),
+        ("quiero que, eh, quiero que veas esto", "quiero que veas esto"),
+    ] {
+        assert_eq!(clean(&[said], "es"), expected);
+    }
+}
+#[test]
+fn respeta_las_palabras_con_significado() {
+    for p in [
+        "Este video es para ustedes", "Quiero este, el rojo", "o sea que no viene", "Está bueno, ¿eh?", "Es muy muy bueno",
+        "No, no, espera", "Juan e Inés", "siete u ocho", "me gusta este", "Es, digamos que sí, fácil",
+    ] {
+        assert_eq!(clean(&[p], "es"), p);
+    }
+    assert_eq!(clean(&["¿Cuál quieres?", "Este.", "Perfecto"], "es"), "¿Cuál quieres? Este. Perfecto");
+    assert_eq!(clean(&["um carro em casa, hum, novo"], "pt"), "um carro em casa, novo");
+    assert_eq!(clean(&["I like it, um, you know, a lot"], "en"), "I like it, a lot");
+}
+#[test]
+fn abre_proyectos_sin_idioma_guardado() {
+    let old = r#"{"id":"x","name":"x","source":"x","preview":null,"media":{"width":1,"height":1,"duration":1,"fps":30,"hasAudio":true},"speech":[],"words":[],"peaks":[],"settings":{}}"#;
+    assert_eq!(serde_json::from_str::<Project>(old).unwrap().language, "es");
 }

@@ -1,0 +1,18 @@
+# Carpeta corta: Vulkan crea rutas muy largas y Windows no admite más de 260 caracteres.
+[build]
+target-dir = "t"
+
+# Un ejecutable autónomo: sin depender de los redistribuibles de Visual C++.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Whisper se compila para cualquier procesador con AVX2 (2013 en adelante), no solo para el de este equipo.
+[env]
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
+CMAKE_POLICY_DEFAULT_CMP0091 = "NEW" # sin esto CMake ignora la línea anterior
+CXXFLAGS = "/EHsc" # whisper.cpp usa excepciones
+GGML_NATIVE = "OFF"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+LIBCLANG_PATH = "C:/Program Files/LLVM/bin"

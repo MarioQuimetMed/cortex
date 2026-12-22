@@ -1,11 +1,14 @@
 pub mod app;
 pub mod capcut;
 pub mod ffmpeg;
+pub mod fillers;
 pub mod fonts;
+pub mod gpu;
 pub mod model;
 pub mod render;
 pub mod repeats;
 pub mod sfx;
 pub mod speech;
 pub mod timeline;
+pub mod voice;
 pub mod whisper;

@@ -1,5 +1,5 @@
 //! Puente entre la ventana y el motor.
-use crate::{capcut, ffmpeg, fonts, model::*, render, repeats, sfx, speech, timeline, whisper};
+use crate::{capcut, ffmpeg, fillers, fonts, gpu, model::*, render, repeats, sfx, speech, timeline, voice, whisper};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -18,8 +18,6 @@ struct Shared {
     cancel: AtomicBool,
     busy: AtomicBool,
     current: Mutex<Option<Project>>,
-    /// Cargar el modelo tarda segundos; se conserva entre videos.
-    transcriber: Mutex<Option<Arc<whisper::Transcriber>>>,
     pending: Mutex<Option<String>>,
 }
 
@@ -242,18 +240,15 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: 
         let spans = speech::transcription_spans(&speech_found);
         if !spans.is_empty() {
             report(app, "Cargando el modelo de voz", base + 0.02);
-            let model = {
-                let mut slot = shared.transcriber.lock().unwrap();
-                match &*slot {
-                    Some(t) => t.clone(),
-                    None => slot.insert(Arc::new(whisper::Transcriber::load(&whisper::model_path())?)).clone(),
-                }
-            };
-            report(app, "Transcribiendo", base + 0.06);
+            // No se conserva: ocuparía la memoria de la tarjeta que necesita la vista previa.
+            let model = whisper::Transcriber::load(&whisper::model_path())?;
+            let step = format!("Transcribiendo con {}", model.device.as_deref().unwrap_or("el procesador"));
+            report(app, &step, base + 0.06);
             let raw = model.transcribe(&pcm, &speech_found, &spans, language, cancel, |p| {
-                report(app, "Transcribiendo", base + 0.06 + p * (0.93 - base));
+                report(app, &step, base + 0.06 + p * (0.93 - base));
             })?;
             words = repeats::to_words(raw, &spans.iter().map(|s| s.start).collect::<Vec<_>>());
+            fillers::mark_fillers(&mut words, language);
             repeats::mark_repeats(&mut words);
             timeline::auto_highlight(&mut words);
         }
@@ -264,6 +259,7 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: 
         source: source.to_string_lossy().into_owned(),
         preview,
         media,
+        language: language.into(),
         speech: speech_found,
         words,
         peaks,
@@ -305,6 +301,33 @@ fn save_project(state: AppState, id: String, words: Vec<Word>, settings: Setting
         p.settings = settings;
         let _ = fs::write(ffmpeg::data_dir().join("settings.json"), serde_json::to_string(&p.settings).unwrap_or_default());
         save(p)
+    })
+}
+
+/// Video para la vista previa con la voz limpia, o `None` si basta el original.
+#[tauri::command]
+async fn prepare_voice(app: AppHandle, state: AppState<'_>, settings: Settings) -> Result<Option<PathBuf>> {
+    let shared = state.inner().clone();
+    let turn = Turn::take(&shared)?;
+    background(move || {
+        let _turn = turn;
+        let project = with_current(&shared, |p| Ok(p.clone()))?;
+        let path = voice::preview(&project, &settings, &project_dir(&project.id)?, &shared.cancel, |p| {
+            report(&app, "Limpiando la voz", 0.5 + p * 0.5);
+        })?;
+        if let Some(path) = &path {
+            allow(&app, path);
+        }
+        Ok(path)
+    })
+    .await
+}
+
+#[tauri::command]
+fn mark_fillers(state: AppState, mut words: Vec<Word>) -> Result<Vec<Word>> {
+    with_current(&state, |p| {
+        fillers::mark_fillers(&mut words, &p.language);
+        Ok(words)
     })
 }
 
@@ -357,6 +380,7 @@ async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings
         let root = capcut::projects_folder().ok_or("No se encontró CapCut Desktop. Instálalo, ábrelo una vez y vuelve a exportar.")?;
         let (project, montage) = prepare(&shared, &words, &settings)?;
         let sound = sfx::find(&settings.sfx);
+        let voice = voice::audio(&project, &settings, &project_dir(&project.id)?, &shared.cancel)?;
         let folder = capcut::write(
             &root,
             capcut::Draft {
@@ -365,6 +389,7 @@ async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings
                 montage: &montage,
                 settings: &settings,
                 video: Path::new(&project.source),
+                voice: voice.as_deref(),
                 sound: sound.map(|s| (Path::new(""), s)),
                 font: fonts::find(&settings.style.font),
             },
@@ -385,16 +410,20 @@ async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, setti
         if Path::new(&project.source) == output {
             return Err("Elige otro nombre: ese es el video original.".into());
         }
-        let work = project_dir(&project.id)?.join("exportacion");
+        let folder = project_dir(&project.id)?;
+        let voice = voice::audio(&project, &settings, &folder, &shared.cancel)?;
+        let work = folder.join("exportacion");
         let job = render::Job {
             source: Path::new(&project.source),
+            voice: voice.as_deref(),
             media: &project.media,
             montage: &montage,
             settings: &settings,
             font: fonts::find(&settings.style.font),
             output: &output,
         };
-        let result = render::export(&job, &work, &shared.cancel, |p| report(&app, "Exportando el MP4", p));
+        let step = if gpu::encoder().gpu { "Exportando con la tarjeta gráfica" } else { "Exportando con el procesador" };
+        let result = render::export(&job, &work, &shared.cancel, |p| report(&app, step, p));
         let _ = fs::remove_dir_all(&work);
         result.map(|_| json!({ "path": output, "name": output.file_name().unwrap_or_default().to_string_lossy() }))
     })
@@ -455,7 +484,7 @@ pub fn run() {
         .manage(shared)
         .invoke_handler(tauri::generate_handler![
             app_info, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
-            auto_highlight, download_model, cancel, export_capcut, export_mp4, reveal, licenses
+            prepare_voice, mark_fillers, auto_highlight, download_model, cancel, export_capcut, export_mp4, reveal, licenses
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Cortex");

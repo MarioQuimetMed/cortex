@@ -1,5 +1,5 @@
 //! FFmpeg incluido en el ejecutable: extracción, sondeo y ejecución con progreso.
-use crate::model::*;
+use crate::{gpu, model::*};
 use regex::Regex;
 use std::{
     fs,
@@ -184,14 +184,38 @@ pub fn color_filter(media: &Media) -> &'static str {
 }
 
 /// Copia ligera para lo que la ventana no reproduce (HEVC, 10 bits, MKV…).
-pub fn make_proxy(file: &Path, media: &Media, output: &Path, cancel: &AtomicBool, progress: impl FnMut(f64)) -> Result<()> {
+pub fn make_proxy(file: &Path, media: &Media, output: &Path, cancel: &AtomicBool, mut progress: impl FnMut(f64)) -> Result<()> {
+    match encode_proxy(file, media, output, gpu::encoder(), cancel, &mut progress) {
+        Err(e) if e != CANCELLED && gpu::encoder().gpu => encode_proxy(file, media, output, &gpu::SOFTWARE, cancel, &mut progress),
+        result => result,
+    }
+}
+
+fn encode_proxy(
+    file: &Path, media: &Media, output: &Path, encoder: &gpu::Encoder, cancel: &AtomicBool, progress: &mut impl FnMut(f64),
+) -> Result<()> {
     let mut c = tracked()?;
     let scale = "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)'";
-    c.args(["-y", "-i"]).arg(file)
+    c.args(["-y", "-hwaccel", "auto", "-i"]).arg(file)
         .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &format!("{scale},{}", color_filter(media))])
-        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "15", "-c:a", "aac", "-ac", "2", "-movflags", "+faststart"])
+        .args(["-c:v", encoder.name]).args(encoder.quality).args(["-g", "15", "-c:a", "aac", "-ac", "2", "-movflags", "+faststart"])
         .arg(output);
     run(c, media.duration, cancel, progress)
+}
+
+/// Copia el video sin recomprimirlo y le pone otro audio.
+pub fn replace_audio(video: &Path, audio: &Path, output: &Path, duration: f64, cancel: &AtomicBool, progress: impl FnMut(f64)) -> Result<()> {
+    let partial = output.with_extension("parte.mp4");
+    let mut c = tracked()?;
+    c.args(["-y", "-i"]).arg(video).arg("-i").arg(audio)
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+        .arg(&partial);
+    let result = run(c, duration, cancel, progress)
+        .and_then(|_| fs::rename(&partial, output).map_err(|e| format!("No se pudo guardar la vista previa: {e}")));
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
 }
 
 pub fn thumbnail(file: &Path, media: &Media, output: &Path) -> Result<()> {

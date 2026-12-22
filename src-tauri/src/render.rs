@@ -1,6 +1,6 @@
 //! Exporta un MP4 terminado: cortes, subtítulos y efectos de sonido.
-use crate::{capcut::rgb, ffmpeg, fonts::Font, model::*, sfx};
-use std::{fs, path::Path, sync::atomic::AtomicBool};
+use crate::{capcut::rgb, ffmpeg, fonts::Font, gpu, model::*, sfx, voice};
+use std::{fs, path::{Path, PathBuf}, sync::atomic::AtomicBool};
 
 /// Altura del texto respecto a la del video. CapCut usa una unidad propia; esto la aproxima.
 pub fn font_scale(media: &Media, style: &Style) -> f64 {
@@ -44,12 +44,8 @@ pub fn subtitles(media: &Media, montage: &Montage, style: &Style, font: Option<&
     );
     let x = media.width as f64 / 2.0;
     let y = (1.0 - style.position_y) / 2.0 * media.height as f64;
-    for c in &montage.captions {
-        let mut text = format!("{{\\pos({x:.0},{y:.0})");
-        if style.animate && c.end - c.start > 0.18 {
-            text += "\\fscx80\\fscy80\\t(0,80,\\fscx107\\fscy107)\\t(80,160,\\fscx100\\fscy100)";
-        }
-        text += "}";
+    for (index, c) in montage.captions.iter().enumerate() {
+        let mut text = String::new();
         for (i, w) in c.words.iter().enumerate() {
             if i > 0 {
                 text += " ";
@@ -62,7 +58,36 @@ pub fn subtitles(media: &Media, montage: &Montage, style: &Style, font: Option<&
                 text += &clean;
             }
         }
-        ass += &format!("Dialogue: 0,{},{},T,,0,0,0,,{text}\n", timestamp(c.start), timestamp(c.end));
+        let mut line = |start: f64, end: f64, tags: String| {
+            ass += &format!("Dialogue: 0,{},{},T,,0,0,0,,{{{tags}}}{text}\n", timestamp(start), timestamp(end));
+        };
+        let still = format!("\\pos({x:.0},{y:.0})");
+        let (dx, dy) = style.animation.offset(index);
+        match style.animation {
+            Animation::Pop if c.end - c.start > 0.18 => {
+                line(c.start, c.end, still + "\\fscx80\\fscy80\\t(0,80,\\fscx107\\fscy107)\\t(80,160,\\fscx100\\fscy100)");
+            }
+            Animation::None | Animation::Pop => line(c.start, c.end, still),
+            _ if c.end - c.start < 0.1 => line(c.start, c.end, still),
+            _ => {
+                // ASS solo mueve en línea recta y a velocidad fija: varios tramos seguidos imitan la curva.
+                // Sus tiempos van en centésimas, así que los tramos también, para que no quede ni un fotograma vacío.
+                let start = (c.start * 100.0).round() / 100.0;
+                let step = (Animation::seconds(c.end - start) / Animation::STEPS as f64 * 100.0).floor().max(1.0) / 100.0;
+                let point = |i: usize| {
+                    let left = Animation::remaining(i as f64 / Animation::STEPS as f64);
+                    format!("{:.1},{:.1}", x + dx * left * media.width as f64, y - dy * left * media.height as f64)
+                };
+                let alpha = |i: usize| (255.0 * (1.0 - 2.0 * i as f64 / Animation::STEPS as f64).max(0.0)).round() as u8;
+                for i in 0..Animation::STEPS {
+                    let from = start + step * i as f64;
+                    line(from, from + step, format!(
+                        "\\move({},{})\\alpha&H{:02X}&\\t(\\alpha&H{:02X}&)", point(i), point(i + 1), alpha(i), alpha(i + 1),
+                    ));
+                }
+                line(start + step * Animation::STEPS as f64, c.end, still);
+            }
+        }
     }
     ass
 }
@@ -130,6 +155,8 @@ pub fn video_filter(media: &Media, montage: &Montage) -> String {
 
 pub struct Job<'a> {
     pub source: &'a Path,
+    /// Voz ya limpia; `None` para usar el audio del video.
+    pub voice: Option<&'a Path>,
     pub media: &'a Media,
     pub montage: &'a Montage,
     pub settings: &'a Settings,
@@ -143,29 +170,43 @@ pub fn export(job: &Job, work: &Path, cancel: &AtomicBool, mut progress: impl Fn
     fs::write(work.join("subtitulos.ass"), subtitles(job.media, job.montage, &job.settings.style, job.font)).map_err(fail)?;
     fs::write(work.join("filtro.txt"), video_filter(job.media, job.montage)).map_err(fail)?;
     if job.media.has_audio {
-        let source = ffmpeg::extract_pcm(job.source, sfx::RATE, 2, "")?;
+        let source = ffmpeg::extract_pcm(job.voice.unwrap_or(job.source), sfx::RATE, 2, "")?;
         let effect = sfx::find(&job.settings.sfx).map(sfx::samples).unwrap_or_default();
-        sfx::write_wav(&work.join("audio.wav"), &mix_audio(&source, job.montage, &effect, job.settings.sfx_volume), 2)?;
+        let mut mix = mix_audio(&source, job.montage, &effect, job.settings.sfx_volume);
+        voice::limit(&mut mix, 0.98); // la voz y un efecto juntos pueden saturar
+        sfx::write_wav(&work.join("audio.wav"), &mix, 2)?;
     }
     progress(0.03);
 
+    let result = match encode(job, work, gpu::encoder(), cancel, &mut progress) {
+        // La tarjeta puede rechazar un tamaño concreto o quedarse sin memoria.
+        Err(e) if e != ffmpeg::CANCELLED && gpu::encoder().gpu => encode(job, work, &gpu::SOFTWARE, cancel, &mut progress),
+        result => result,
+    };
+    let partial = partial(job.output);
+    let result = result.and_then(|_| fs::rename(&partial, job.output).map_err(|e| format!("No se pudo guardar el MP4: {e}")));
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+fn partial(output: &Path) -> PathBuf {
+    output.with_extension("parte.mp4")
+}
+
+fn encode(job: &Job, work: &Path, encoder: &gpu::Encoder, cancel: &AtomicBool, progress: &mut impl FnMut(f64)) -> Result<()> {
     let mut c = ffmpeg::tracked()?;
     // Rutas relativas: el filtro `ass` no admite bien "C:\...".
-    c.current_dir(work).args(["-y", "-i"]).arg(job.source);
+    c.current_dir(work).args(["-y", "-hwaccel", "auto", "-i"]).arg(job.source);
     if job.media.has_audio {
         c.args(["-i", "audio.wav", "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k"]);
     } else {
         c.args(["-map", "0:v:0"]);
     }
-    let partial = job.output.with_extension("parte.mp4");
     c.args(["-/filter:v", "filtro.txt", "-r", &format!("{:.6}", job.media.fps)])
-        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart"])
+        .args(["-c:v", encoder.name]).args(encoder.quality).args(["-movflags", "+faststart"])
         .args(if job.media.hdr { &["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"][..] } else { &[] })
-        .arg(&partial);
-    let result = ffmpeg::run(c, job.montage.duration, cancel, |p| progress(0.03 + p * 0.97))
-        .and_then(|_| fs::rename(&partial, job.output).map_err(|e| format!("No se pudo guardar el MP4: {e}")));
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    result
+        .arg(partial(job.output));
+    ffmpeg::run(c, job.montage.duration, cancel, |p| progress(0.03 + p * 0.97))
 }

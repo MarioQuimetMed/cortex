@@ -2,14 +2,16 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 
 export interface Word {
   id: number; phrase: number; text: string; start: number; end: number;
-  cut: 'repeat' | 'manual' | null; highlight: boolean;
+  cut: 'repeat' | 'filler' | 'manual' | null; highlight: boolean;
 }
+export type Animation = 'none' | 'pop' | 'left' | 'right' | 'alternate' | 'up' | 'down' | 'fade';
 export interface Style {
   font: string; size: number; color: string; highlightColor: string; strokeColor: string;
-  positionY: number; uppercase: boolean; animate: boolean; maxWords: number;
+  positionY: number; uppercase: boolean; animation: Animation; maxWords: number;
 }
 export type Pace = 'off' | 'soft' | 'normal' | 'aggressive';
-export interface Settings { pace: Pace; subtitles: boolean; sfx: string; sfxVolume: number; style: Style }
+export type Denoise = 'off' | 'soft' | 'strong';
+export interface Settings { pace: Pace; denoise: Denoise; level: boolean; subtitles: boolean; sfx: string; sfxVolume: number; style: Style }
 export interface Project {
   id: string; name: string; source: string; preview: string | null;
   media: { width: number; height: number; duration: number; fps: number; hasAudio: boolean };
@@ -40,6 +42,9 @@ export const api = {
   create: (path: string, language: string) => invoke<Project>('create_project', { path, language }),
   compute: (words: Word[], settings: Settings) => invoke<Montage>('compute', { words, settings }),
   save: (id: string, words: Word[], settings: Settings) => invoke('save_project', { id, words, settings }),
+  /** Video con la voz limpia para la vista previa; `null` si basta el original. */
+  voice: (settings: Settings) => invoke<string | null>('prepare_voice', { settings }),
+  markFillers: (words: Word[]) => invoke<Word[]>('mark_fillers', { words }),
   autoHighlight: (words: Word[]) => invoke<Word[]>('auto_highlight', { words }),
   downloadModel: () => invoke('download_model'),
   cancel: () => invoke('cancel'),

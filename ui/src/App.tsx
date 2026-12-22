@@ -19,7 +19,7 @@ import { Player } from './player';
 
 type Theme = 'system' | 'light' | 'dark';
 interface Work { step: string; progress: number; stopping?: boolean }
-interface Notice { kind: 'error' | 'done'; text: string; path?: string }
+interface Notice { kind: 'error' | 'done'; text: string; path?: string; video?: boolean }
 
 const EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi'];
 const TOOLS: { id: Tool; label: string; key: string; icon: typeof Scissors }[] = [
@@ -105,6 +105,8 @@ export function App() {
     setFinding(false);
   }, [reset]);
 
+  const docRef = useRef(doc);
+  docRef.current = doc;
   const infoRef = useRef(info);
   infoRef.current = info;
   const create = useCallback(async (path: string) => {
@@ -170,6 +172,40 @@ export function App() {
     return () => clearTimeout(timer);
   }, [project, doc, fail]);
 
+  // Voz limpia: el motor prepara otra copia del video y la vista previa cambia a ella sin perder el punto.
+  const [voice, setVoice] = useState<{ key: string; file: string | null }>({ key: '', file: null });
+  const { denoise = 'off', level = false } = doc?.settings ?? {};
+  const cleans = Boolean(project?.media.hasAudio) && (denoise !== 'off' || level);
+  const voiceKey = cleans ? `${project!.id} ${denoise} ${level}` : '';
+  const wantedVoice = useRef(voiceKey);
+  wantedVoice.current = voiceKey;
+  const cleaning = useRef<string | null>(null);
+  const working = Boolean(work);
+  const shownFile = project ? (voice.file && voice.key.startsWith(project.id) ? voice.file : project.preview ?? project.source) : '';
+  const shownRef = useRef(shownFile);
+  shownRef.current = shownFile;
+  useEffect(() => {
+    if (voice.key === voiceKey) return;
+    const use = (file: string | null) => {
+      if (project && (file ?? project.preview ?? project.source) !== shownRef.current) player.keep();
+      setVoice({ key: voiceKey, file });
+    };
+    if (!voiceKey) return use(null);
+    if (working) return;
+    // El resultado se aplica antes de soltar el turno, para que nadie lo pida dos veces. Si los ajustes
+    // cambiaron mientras tanto, la clave ya no coincide y este efecto prepara la versión nueva.
+    cleaning.current = voiceKey;
+    void run('Limpiando la voz', async () => {
+      try { use(await api.voice(docRef.current!.settings)); } catch (e) {
+        if (wantedVoice.current !== voiceKey) throw e;
+        use(null); // no se reintenta hasta que cambien los ajustes
+        throw text(e) === CANCELLED ? 'La vista previa suena sin limpiar. Al exportar sí se limpiará la voz.' : e;
+      } finally { cleaning.current = null; }
+    });
+  }, [voice, voiceKey, working, run, project]);
+  // Si se elige otra cosa a mitad del trabajo, el que está en marcha ya no sirve.
+  useEffect(() => { if (work && cleaning.current !== null && cleaning.current !== voiceKey) void api.cancel(); }, [work, voiceKey]);
+
   const sound = info?.sounds.find((s) => s.id === doc?.settings.sfx);
   player.sound = sound && doc ? { url: fileUrl(sound.path), volume: doc.settings.sfxVolume } : null;
   const font = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.font) ?? info?.fonts[0], [info, doc]);
@@ -177,6 +213,17 @@ export function App() {
   const editWords = useCallback((edit: (w: Word[]) => Word[]) => change((d) => ({ ...d, words: edit(d.words) })), [change]);
   const autoHighlight = async () => {
     if (doc) { const words = await api.autoHighlight(doc.words); editWords(() => words); }
+  };
+
+  const fillers = useMemo(() => doc?.words.filter((w) => w.cut === 'filler').length ?? 0, [doc?.words]);
+  const toggleFillers = async () => {
+    if (!doc) return;
+    if (fillers) return editWords((words) => words.map((w) => (w.cut === 'filler' ? { ...w, cut: null } : w)));
+    try {
+      const words = await api.markFillers(doc.words);
+      if (words.some((w) => w.cut === 'filler')) editWords(() => words);
+      else setNotice({ kind: 'done', text: 'No hay muletillas en el guion. Si este proyecto es de una versión anterior, abre de nuevo el video: ahora la transcripción también las escribe.' });
+    } catch (e) { fail(e); }
   };
 
   // Exportar
@@ -216,8 +263,16 @@ export function App() {
   const stop = () => { setWork((w) => w && { ...w, stopping: true }); void api.cancel(); };
 
   // Atajos. La referencia evita volver a registrar el evento en cada cambio.
+  /** `null`: el video volvió a funcionar y su aviso ya no hace falta. */
+  const videoFailed = useCallback((text: string | null) => {
+    setNotice((n) => (text ? { kind: 'error', text, video: true } : n?.video ? null : n));
+  }, []);
+
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  // Tras pulsar un botón con el ratón, Espacio reproduce; si se llegó a él con Tab, lo activa.
+  const byMouse = useRef(true);
   keys.current = (e) => {
+    if (e.key === 'Tab') byMouse.current = false;
     const target = e.target as HTMLElement;
     const typing = target.matches('input:not([type=range],[type=checkbox],[type=radio],[type=color])');
     const run = (action: () => void) => { e.preventDefault(); action(); };
@@ -233,16 +288,18 @@ export function App() {
     }
     if (e.key === 'Escape') { setNotice(null); return; }
     if (!project || typing || e.altKey) return;
-    if (e.key === ' ' && !target.matches('button, select, input')) return run(player.toggle);
+    if (e.key === ' ' && (byMouse.current || !target.matches('button, select, input'))) return run(player.toggle);
     const chosen = TOOLS.find((t) => t.key === e.key);
     if (chosen && !target.matches('select')) run(() => setTool(chosen.id));
   };
   useEffect(() => {
     const down = (e: KeyboardEvent) => keys.current(e);
     const menu = (e: MouseEvent) => { if (!(e.target as HTMLElement).matches('input')) e.preventDefault(); };
+    const pointer = () => { byMouse.current = true; };
     addEventListener('keydown', down);
+    addEventListener('pointerdown', pointer, true);
     addEventListener('contextmenu', menu);
-    return () => { removeEventListener('keydown', down); removeEventListener('contextmenu', menu); };
+    return () => { removeEventListener('keydown', down); removeEventListener('pointerdown', pointer, true); removeEventListener('contextmenu', menu); };
   }, []);
 
   if (!info) return notice ? <NoticeBar notice={notice} onClose={() => setNotice(null)} /> : null;
@@ -298,11 +355,11 @@ export function App() {
             <Splitter panel={side} axis="x" label="Ancho del guion" />
             <div className="side" style={{ width: side.size }}>
               {montage ? (
-                <Preview key={project.id} project={project} settings={doc.settings} montage={montage} font={font} player={player} onError={(m) => setNotice({ kind: 'error', text: m })} />
+                <Preview key={project.id} project={project} file={shownFile} settings={doc.settings} montage={montage} font={font} player={player} onError={videoFailed} />
               ) : <section className="preview" />}
               <Splitter panel={settingsHeight} axis="y" label="Alto de los ajustes" />
               <div className="settings" style={{ height: settingsHeight.size }}>
-                <Inspector info={info} settings={doc.settings} onTrySound={player.playSound} onChange={(settings: Settings, key) => change((d) => ({ ...d, settings }), key)} />
+                <Inspector info={info} hasAudio={project.media.hasAudio} fillers={fillers} onFillers={() => void toggleFillers()} settings={doc.settings} onTrySound={player.playSound} onChange={(settings: Settings, key) => change((d) => ({ ...d, settings }), key)} />
               </div>
             </div>
           </div>

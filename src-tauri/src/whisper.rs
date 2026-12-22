@@ -1,5 +1,5 @@
 //! Modelo de voz: descarga verificada y transcripción con tiempos por palabra.
-use crate::{ffmpeg::{data_dir, CANCELLED}, model::*, repeats::RawWord, speech};
+use crate::{ffmpeg::{data_dir, CANCELLED}, fillers, gpu, model::*, repeats::RawWord, speech};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -84,6 +84,7 @@ fn is_hallucination(text: &str) -> bool {
         || t.contains("amara.org")
         || t.starts_with("subtítulos por")
         || t.starts_with("subtítulos realizados por")
+        || t.starts_with("suscríbete al canal")
         || t.starts_with(['[', '('])
         || ["gracias por ver", "gracias por ver el video", "gracias por ver el vídeo", "muchas gracias por ver el video", "thanks for watching", "thank you for watching"]
             .contains(&t.as_str())
@@ -91,6 +92,8 @@ fn is_hallucination(text: &str) -> bool {
 
 pub struct Transcriber {
     context: WhisperContext,
+    /// Tarjeta gráfica en uso; `None` si transcribe el procesador.
+    pub device: Option<String>,
 }
 
 struct Token {
@@ -101,15 +104,26 @@ struct Token {
 impl Transcriber {
     pub fn load(path: &Path) -> Result<Self> {
         whisper_rs::install_logging_hooks(); // sin salida propia de whisper.cpp
-        let mut params = WhisperContextParameters::default();
-        params.flash_attn(false); // incompatible con los tiempos por palabra (DTW)
-        params.dtw_parameters(DtwParameters {
-            mode: DtwMode::ModelPreset { model_preset: DtwModelPreset::LargeV3Turbo },
-            ..Default::default()
-        });
-        let context = WhisperContext::new_with_params(path.to_string_lossy().as_ref(), params)
-            .map_err(|e| format!("No se pudo cargar el modelo de voz: {e}"))?;
-        Ok(Self { context })
+        let open = |device: Option<&gpu::Device>| {
+            let mut params = WhisperContextParameters::default();
+            params.use_gpu(device.is_some());
+            params.gpu_device(device.map_or(0, |d| d.index));
+            params.flash_attn(false); // incompatible con los tiempos por palabra (DTW)
+            params.dtw_parameters(DtwParameters {
+                mode: DtwMode::ModelPreset { model_preset: DtwModelPreset::LargeV3Turbo },
+                ..Default::default()
+            });
+            let context = WhisperContext::new_with_params(path.to_string_lossy().as_ref(), params)?;
+            context.create_state()?; // reserva la memoria de trabajo: aquí falla una tarjeta con poca
+            Ok::<_, whisper_rs::WhisperError>(context)
+        };
+        if let Some(device) = gpu::device() {
+            if let Ok(context) = open(Some(&device)) {
+                return Ok(Self { context, device: Some(device.name) });
+            }
+        }
+        let context = open(None).map_err(|e| format!("No se pudo cargar el modelo de voz: {e}"))?;
+        Ok(Self { context, device: None })
     }
 
     /// Transcribe cada tramo por separado: Whisper omite frases repetidas si las oye juntas,
@@ -137,7 +151,8 @@ impl Transcriber {
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_language(Some(language));
             params.set_n_threads(threads as i32);
-            params.set_no_context(true);
+            params.set_no_context(true); // cada tramo, por su cuenta; solo recibe la guía
+            params.set_initial_prompt(fillers::guide(language));
             params.set_single_segment(false);
             params.set_print_progress(false);
             params.set_print_realtime(false);

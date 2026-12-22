@@ -210,7 +210,7 @@ const same = (a: PhraseProps, b: PhraseProps) =>
 /** Solo se vuelve a dibujar la frase que cambia; un guion largo tiene miles de palabras. */
 const Phrase = memo(function Phrase({ from, words, range, editing, matched, player, onEdit, onCommit }: PhraseProps) {
   const cut = words.every((w) => w.cut);
-  const repeated = words.some((w) => w.cut === 'repeat');
+  const why = [words.some((w) => w.cut === 'repeat') && 'Toma repetida', words.some((w) => w.cut === 'filler') && 'Muletilla'].filter(Boolean).join(' · ');
   return (
     <div className="phrase" role="presentation">
       <button className="time digits" tabIndex={-1} onClick={() => player.seek(words[0]!.start)} title="Ir a este momento">{clock(words[0]!.start)}</button>
@@ -230,7 +230,7 @@ const Phrase = memo(function Phrase({ from, words, range, editing, matched, play
             </span>
           );
         })}
-        {repeated && <span className="why">Toma repetida</span>}
+        {why && <span className="why">{why}</span>}
       </p>
       <button
         className="icon toggle" tabIndex={-1} onClick={() => onEdit(toggleCut(from, from + words.length - 1))}

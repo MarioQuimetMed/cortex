@@ -12,16 +12,26 @@ Los proyectos, el modelo y FFmpeg se guardan en `%LOCALAPPDATA%\Cortex`. Para qu
 
 ## Compilar
 
-Hace falta Node 22, Rust, Visual Studio Build Tools 2022 (C++), CMake y LLVM. Copia un `ffmpeg.exe` estático con libx264,
-libass y zimg (el «essentials» de gyan.dev sirve) en `src-tauri/bin/`. En la primera compilación, si no encuentra LLVM,
-define `LIBCLANG_PATH` como `C:\Program Files\LLVM\bin`.
+Hace falta Node 22, Rust, Visual Studio Build Tools 2022 (C++), CMake, LLVM y el SDK de Vulkan
+(`winget install KhronosGroup.VulkanSDK`). Copia un `ffmpeg.exe` estático con libx264,
+libass y zimg (el «essentials» de gyan.dev sirve) en `src-tauri/bin/`.
 
 ```powershell
 npm install
 npm run build
 ```
 
-El resultado queda en `src-tauri/target/release/cortex.exe`. Para desarrollar, `npm run dev`; para las pruebas, `npm test`.
+El resultado queda en `Cortex.exe`, en esta carpeta. Para desarrollar, `npm run dev`; para las pruebas, `npm test`.
+
+## Publicar una versión
+
+GitHub Actions compila cada cambio en `main`. Para publicar en Releases, sube la versión en `package.json`, `src-tauri/Cargo.toml`
+y `src-tauri/tauri.conf.json`, guarda el cambio y crea la etiqueta con el mismo número:
+
+```powershell
+git tag v0.3.0
+git push origin v0.3.0
+```
 
 ## Dónde está cada cosa
 
@@ -29,7 +39,10 @@ El resultado queda en `src-tauri/target/release/cortex.exe`. Para desarrollar, `
 |---|---|
 | `src-tauri/src/ffmpeg.rs` | FFmpeg incluido: lectura, vista previa y audio |
 | `src-tauri/src/speech.rs` | Detecta la voz y los silencios |
+| `src-tauri/src/voice.rs` | Quita el ruido (RNNoise) y nivela el volumen de la voz |
 | `src-tauri/src/whisper.rs` | Descarga el modelo y transcribe |
+| `src-tauri/src/gpu.rs` | Elige la tarjeta gráfica para transcribir y para el video |
+| `src-tauri/src/fillers.rs` | Encuentra muletillas y titubeos |
 | `src-tauri/src/repeats.rs` | Encuentra tomas repetidas y conserva la última |
 | `src-tauri/src/timeline.rs` | Cortes, subtítulos y destacados |
 | `src-tauri/src/capcut.rs` | Proyecto editable de CapCut |
@@ -39,11 +52,17 @@ El resultado queda en `src-tauri/target/release/cortex.exe`. Para desarrollar, `
 
 `cargo run --release --example medir -- video.mp4 salida.mp4` recorre el motor completo sin abrir la ventana.
 
+## Tarjeta gráfica
+
+Cortex transcribe con la tarjeta gráfica (Vulkan 1.2: NVIDIA, AMD o Intel) y crea los videos con su codificador. Si hay
+dos, transcribe con la dedicada. Si no hay ninguna compatible, usa el procesador. Mientras trabaja, la ventana dice cuál usa.
+
 ## Límites conocidos
 
 - El formato de CapCut no es público. Se sigue la estructura documentada por
   [pyCapCut](https://github.com/GuanYixuan/pyCapCut) y puede cambiar con una actualización.
 - El tamaño del texto en CapCut puede variar un poco respecto a la vista previa: usa su propia unidad.
+- La limpieza de ruido está pensada para voz: con música o con otras personas hablando de fondo hace poco.
 - Los silencios se detectan por volumen: con música de fondo alta se encuentran menos pausas.
 - Necesita un procesador con AVX2 (2013 en adelante).
 

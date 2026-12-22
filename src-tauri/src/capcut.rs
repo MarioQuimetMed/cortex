@@ -70,12 +70,23 @@ fn placement(y: f64) -> Value {
             "scale": { "x": 1.0, "y": 1.0 }, "transform": { "x": 0.0, "y": y } })
 }
 
+fn audio_material(id: &str, name: &str, path: &Path, duration: i64) -> Value {
+    json!({
+        "app_id": 0, "category_id": "", "category_name": "local", "check_flag": 3, "copyright_limit_type": "none",
+        "duration": duration, "effect_id": "", "formula_id": "", "id": id, "local_material_id": id,
+        "music_id": id, "name": name, "path": slashes(path), "source_platform": 0,
+        "type": "extract_music", "wave_points": [],
+    })
+}
+
 pub struct Draft<'a> {
     pub name: &'a str,
     pub media: &'a Media,
     pub montage: &'a Montage,
     pub settings: &'a Settings,
     pub video: &'a Path,
+    /// Voz ya limpia: va en su propia pista y el sonido del video queda silenciado, no perdido.
+    pub voice: Option<&'a Path>,
     pub sound: Option<(&'a Path, &'a Sound)>,
     pub font: Option<&'a Font>,
 }
@@ -97,15 +108,26 @@ pub fn build(draft: &Draft) -> Value {
         "material_name": draft.video.file_name().unwrap_or_default().to_string_lossy(),
         "media_path": "", "path": slashes(draft.video), "type": "video",
     }));
+    let voice_id = id();
+    if let Some(path) = draft.voice {
+        b.add("audios", audio_material(&voice_id, "Voz limpia", path, video_duration));
+    }
     let mut total = 0;
     let mut segments = vec![];
+    let mut voice = vec![];
     for clip in &montage.clips {
         let start = us(clip.source.start);
         let duration = us(clip.source.end).min(video_duration) - start;
         segments.push(b.segment(&video_id, total, duration, 0, json!({
             "source_timerange": { "start": start, "duration": duration }, "clip": placement(0.0),
             "uniform_scale": { "on": true, "value": 1.0 }, "hdr_settings": { "intensity": 1.0, "mode": 1, "nits": 1000 },
+            "volume": if draft.voice.is_some() { 0.0 } else { 1.0 },
         })));
+        if draft.voice.is_some() {
+            voice.push(b.segment(&voice_id, total, duration, 0, json!({
+                "source_timerange": { "start": start, "duration": duration }, "clip": null, "hdr_settings": null,
+            })));
+        }
         total += duration;
     }
     let mut tracks = vec![track("video", "Video", segments)];
@@ -113,7 +135,7 @@ pub fn build(draft: &Draft) -> Value {
     if !montage.captions.is_empty() {
         let mut segments = vec![];
         let mut previous_end = 0;
-        for caption in &montage.captions {
+        for (index, caption) in montage.captions.iter().enumerate() {
             let start = us(caption.start).max(previous_end);
             let duration = us(caption.end).min(total) - start;
             if duration <= 0 {
@@ -149,28 +171,45 @@ pub fn build(draft: &Draft) -> Value {
             let mut segment = b.segment(&text_id, start, duration, 15000, json!({
                 "source_timerange": null, "clip": placement(style.position_y), "uniform_scale": { "on": true, "value": 1.0 },
             }));
-            if style.animate && duration > 180_000 {
-                let points: Vec<Value> = [(0, 0.8), (80_000, 1.07), (160_000, 1.0)].iter().map(|(time, value)| json!({
+            // Desde fuera, CapCut solo deja animar la posición y el tamaño de un texto, no su opacidad.
+            let (dx, dy) = style.animation.offset(index);
+            let curve = |at: f64, shift: f64| {
+                let length = Animation::seconds(duration as f64 / 1e6);
+                (0..=Animation::STEPS).map(|i| {
+                    let progress = i as f64 / Animation::STEPS as f64;
+                    // La posición va en mitades de pantalla.
+                    (us(length * progress), at + shift * 2.0 * Animation::remaining(progress))
+                }).collect::<Vec<_>>()
+            };
+            let movement = if style.animation == Animation::Pop && duration > 180_000 {
+                Some(("UNIFORM_SCALE", vec![(0, 0.8), (80_000, 1.07), (160_000, 1.0)]))
+            } else if dx != 0.0 {
+                Some(("KFTypePositionX", curve(0.0, dx)))
+            } else if dy != 0.0 {
+                Some(("KFTypePositionY", curve(style.position_y, dy)))
+            } else {
+                None
+            };
+            if let Some((property, points)) = movement {
+                let points: Vec<Value> = points.iter().map(|(time, value)| json!({
                     "curveType": "Line", "graphID": "", "left_control": { "x": 0.0, "y": 0.0 },
                     "right_control": { "x": 0.0, "y": 0.0 }, "id": id(), "time_offset": time, "values": [value],
                 })).collect();
                 segment["common_keyframes"] =
-                    json!([{ "id": id(), "material_id": "", "property_type": "UNIFORM_SCALE", "keyframe_list": points }]);
+                    json!([{ "id": id(), "material_id": "", "property_type": property, "keyframe_list": points }]);
             }
             segments.push(segment);
         }
         tracks.push(track("text", "Subtítulos", segments));
     }
 
+    if !voice.is_empty() {
+        tracks.push(track("audio", "Voz", voice));
+    }
     if let Some((path, sound)) = draft.sound.filter(|_| !montage.sounds.is_empty()) {
         let sound_id = id();
         let length = us(sound.seconds);
-        b.add("audios", json!({
-            "app_id": 0, "category_id": "", "category_name": "local", "check_flag": 3, "copyright_limit_type": "none",
-            "duration": length, "effect_id": "", "formula_id": "", "id": sound_id, "local_material_id": sound_id,
-            "music_id": sound_id, "name": sound.label, "path": slashes(path), "source_platform": 0,
-            "type": "extract_music", "wave_points": [],
-        }));
+        b.add("audios", audio_material(&sound_id, sound.label, path, length));
         let volume = settings.sfx_volume;
         let mut segments = vec![];
         for (i, time) in montage.sounds.iter().enumerate() {
@@ -250,12 +289,16 @@ pub fn write(root: &Path, draft: Draft, sound_samples: impl Fn(&Path) -> Result<
         fs::create_dir_all(&media).map_err(fail)?;
         let video = media.join(format!("video.{}", draft.video.extension().unwrap_or_default().to_string_lossy()));
         fs::copy(draft.video, &video).map_err(fail)?;
+        let voice_path = media.join("voz.wav");
+        if let Some(voice) = draft.voice {
+            fs::copy(voice, &voice_path).map_err(fail)?;
+        }
         let sound_path = media.join("efecto.wav");
         if draft.sound.is_some() {
             sound_samples(&sound_path)?;
         }
         let content = build(&Draft {
-            name: &name, video: &video, sound: draft.sound.map(|(_, s)| (sound_path.as_path(), s)), ..draft
+            name: &name, video: &video, voice: draft.voice.map(|_| voice_path.as_path()), sound: draft.sound.map(|(_, s)| (sound_path.as_path(), s)), ..draft
         });
         fs::write(folder.join("draft_meta_info.json"), meta(&name, &folder, root, &content["duration"]).to_string()).map_err(fail)?;
         fs::write(folder.join("draft_content.json"), content.to_string()).map_err(fail)

@@ -27,7 +27,7 @@ pub fn to_words(raw: Vec<RawWord>, span_starts: &[f64]) -> Vec<Word> {
     words
 }
 
-fn normalize(text: &str) -> String {
+pub fn normalize(text: &str) -> String {
     text.nfd().filter(|c| !is_combining_mark(*c) && c.is_alphanumeric()).collect::<String>().to_lowercase()
 }
 
@@ -46,7 +46,9 @@ fn common_words(a: &[String], b: &[String]) -> usize {
 }
 
 /// En cada posible reinicio compara las N palabras anteriores con las siguientes y elige el N que mejor encaja.
-pub fn mark_repeats(words: &mut [Word]) {
+/// Las muletillas ya marcadas no cuentan: «quiero que, eh, quiero que veas» también es una repetición.
+pub fn mark_repeats(all: &mut [Word]) {
+    let mut words: Vec<&mut Word> = all.iter_mut().filter(|w| w.cut != Some(CutReason::Filler)).collect();
     let tokens: Vec<String> = words.iter().map(|w| normalize(&w.text)).collect();
     let len = tokens.len();
     for k in 1..len {

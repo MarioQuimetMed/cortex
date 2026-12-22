@@ -1,5 +1,5 @@
 //! Recorre el motor completo con un video real: cargo run --release --example medir -- video.mp4 [salida.mp4]
-use cortex_lib::{ffmpeg, fonts, model::*, render, repeats, speech, timeline, whisper};
+use cortex_lib::{ffmpeg, fillers, fonts, gpu, model::*, render, repeats, speech, timeline, whisper};
 use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
 
 fn main() -> Result<()> {
@@ -13,11 +13,12 @@ fn main() -> Result<()> {
     let spans = speech::transcription_spans(&found);
     let t = Instant::now();
     let model = whisper::Transcriber::load(&whisper::model_path())?;
-    println!("modelo cargado en {:.1?}", t.elapsed());
+    println!("modelo cargado en {:.1?}, dispositivo: {:?}", t.elapsed(), model.device);
     let t = Instant::now();
     let raw = model.transcribe(&pcm, &found, &spans, "es", &go, |_| {})?;
     println!("transcrito en {:.1?} para {:.1} s de video", t.elapsed(), probe.media.duration);
     let mut words = repeats::to_words(raw, &spans.iter().map(|s| s.start).collect::<Vec<_>>());
+    fillers::mark_fillers(&mut words, "es");
     repeats::mark_repeats(&mut words);
     timeline::auto_highlight(&mut words);
     for w in &words {
@@ -28,9 +29,9 @@ fn main() -> Result<()> {
     println!("montaje: {:.2} s", montage.duration);
     if let Some(output) = args.get(2) {
         let t = Instant::now();
-        let job = render::Job { source: file, media: &probe.media, montage: &montage, settings: &Settings::default(), font: fonts::find("arial-black"), output: Path::new(output) };
+        let job = render::Job { source: file, voice: None, media: &probe.media, montage: &montage, settings: &Settings::default(), font: fonts::find("arial-black"), output: Path::new(output) };
         render::export(&job, &std::env::temp_dir().join("cortex-medir"), &go, |_| {})?;
-        println!("MP4 en {:.1?}", t.elapsed());
+        println!("MP4 en {:.1?} con {}", t.elapsed(), gpu::encoder().name);
     }
     Ok(())
 }

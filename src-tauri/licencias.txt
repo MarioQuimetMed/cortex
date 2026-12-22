@@ -7,6 +7,8 @@ FFmpeg 9.0.2 (compilación «essentials» de gyan.dev). Licencia GPL v3 o poster
 
 whisper.cpp. Licencia MIT. https://github.com/ggml-org/whisper.cpp
 Modelo Whisper large-v3-turbo, de OpenAI. Licencia MIT. https://github.com/openai/whisper
+nnnoiseless (RNNoise en Rust), limpieza de ruido. Licencia BSD de 3 cláusulas. https://github.com/jneem/nnnoiseless
+  Copyright (c) 2017, Mozilla; 2007-2017, Jean-Marc Valin; 2005-2017, Xiph.Org Foundation; 2003-2004, Mark Borgerding; 2020, Joe Neeman.
 Tauri. Licencias MIT y Apache 2.0. https://tauri.app
 React. Licencia MIT. https://react.dev
 Lucide. Licencia ISC. https://lucide.dev

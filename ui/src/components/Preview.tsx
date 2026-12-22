@@ -1,11 +1,11 @@
 import { Pause, Play } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { clock, fileUrl, type Caption, type Font, type Montage, type Project, type Settings } from '../api';
 import type { Player } from '../player';
 
-interface Props { project: Project; settings: Settings; montage: Montage; font?: Font; player: Player; onError: (m: string) => void }
+interface Props { project: Project; file: string; settings: Settings; montage: Montage; font?: Font; player: Player; onError: (m: string | null) => void }
 
-export function Preview({ project, settings, montage, font, player, onError }: Props) {
+export function Preview({ project, file, settings, montage, font, player, onError }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const area = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -38,25 +38,41 @@ export function Preview({ project, settings, montage, font, player, onError }: P
   }, [player, montage]);
 
   const { style } = settings;
+  const { animation } = style;
+  // Al elegir una animación se enseña una vez, aunque el video esté en pausa.
+  const [demo, setDemo] = useState(false);
+  const chosen = useRef(animation);
+  useEffect(() => {
+    if (chosen.current === animation) return;
+    chosen.current = animation;
+    setDemo(true);
+    const timer = setTimeout(() => setDemo(false), 400);
+    return () => clearTimeout(timer);
+  }, [animation]);
+  const entrance = animation === 'alternate' ? (caption && montage.captions.indexOf(caption) % 2 ? 'right' : 'left') : animation;
   const px = montage.fontScale * box.height;
   return (
     <section className="preview" aria-label="Vista previa">
       <div className="area" ref={area}>
         <div className="stage" style={box}>
           <video
-            ref={video} src={fileUrl(project.preview ?? project.source)} preload="auto" playsInline
+            ref={video} src={fileUrl(file)} preload="auto" playsInline
             onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onSeeked={player.notify} onLoadedData={player.notify}
             onClick={player.toggle}
-            onError={() => onError('No se puede reproducir este video aquí, pero sí puedes exportarlo.')}
+            onLoadedMetadata={player.loaded} onPlaying={() => onError(null)}
+            onEmptied={() => setPaused(true)}
+            onError={() => { if (!player.recover()) onError('El video no se puede reproducir ahora. Pulsa Reproducir para reintentarlo; exportar sigue funcionando.'); }}
           />
           {caption && (
             <div
-              key={caption.start} className={`caption ${style.animate && !paused ? 'pop' : ''}`}
+              key={caption.start} className={`caption ${!paused || demo ? entrance : ''}`}
               style={{
                 top: `${(1 - style.positionY) * 50}%`, fontSize: px, color: style.color,
                 fontFamily: `"${font?.css ?? 'Segoe UI'}"`, fontWeight: font?.weight,
+                '--x': `${box.width * 0.18}px`, '--y': `${box.height * 0.07}px`,
+                '--enter': `${Math.min(0.28, (caption.end - caption.start) * 0.4)}s`,
                 WebkitTextStroke: `${px * 0.14}px ${style.strokeColor}`,
-              }}
+              } as CSSProperties}
             >
               {caption.words.map((w, i) => (
                 <span key={i} style={w.highlight ? { color: style.highlightColor, fontSize: '1.15em' } : undefined}>
