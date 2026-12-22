@@ -108,7 +108,7 @@ fn normalize(
     let (w, h, fps, media) = (frame.width, frame.height, rate(frame.fps), &clip.media);
     let color = match (media.hdr, clip.sd_color) {
         (true, _) => "",
-        (_, true) => ":out_color_matrix=bt709:out_range=tv",
+        (_, true) => ":in_color_matrix=bt601:out_color_matrix=bt709:out_range=tv",
         _ => ":out_range=tv",
     };
     let video = format!(

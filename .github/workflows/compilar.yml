@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 120
     # Las pruebas y el ejecutable van a la vez, cada uno en su máquina.
     strategy:
+      fail-fast: false # si una falla, interesa saber también el resultado de la otra
       matrix:
         include:
           - { tarea: pruebas, lto: "off" } # solo afecta al tamaño y la velocidad, y enlazar así es mucho más rápido

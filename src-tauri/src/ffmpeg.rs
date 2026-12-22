@@ -139,7 +139,9 @@ pub fn parse_probe(info: &str) -> Result<Probe> {
     let hdr = line.contains("arib-std-b67") || line.contains("smpte2084");
     Ok(Probe {
         full: duration,
-        sd_color: line.contains("bt470bg") || line.contains("smpte170m"),
+        // Si no lo indica, se supone por el tamaño, como hacen los reproductores.
+        sd_color: line.contains("bt470bg") || line.contains("smpte170m")
+            || (width.min(height) < 720 && !line.contains("bt709") && !line.contains("bt2020")),
         needs_proxy: !line.starts_with("h264")
             || !(line.contains("yuv420p,") || line.contains("yuv420p(") || line.contains("yuvj420p"))
             || !(container.contains("mp4") || container.contains("mov")),
