@@ -71,11 +71,11 @@ fn encode(
     progress: &mut impl FnMut(usize, f64),
 ) -> Result<Vec<f64>> {
     let frame = common(clips);
-    let total: f64 = clips.iter().map(|c| c.media.duration).sum();
+    let total: f64 = clips.iter().map(|c| c.full).sum();
     let (mut starts, mut at, mut list) = (vec![], 0.0, String::new());
     for (i, (file, clip)) in files.iter().zip(clips).enumerate() {
         // Imagen y sonido duran exactamente lo mismo; si no, el desfase crecería con cada video.
-        let frames = (clip.media.duration * frame.fps).round().max(1.0);
+        let frames = (clip.full * frame.fps).round().max(1.0);
         let duration = frames / frame.fps;
         let part = format!("{i}.mov");
         let before = at / total;

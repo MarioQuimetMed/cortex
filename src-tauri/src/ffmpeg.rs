@@ -97,6 +97,8 @@ pub struct Probe {
     pub needs_proxy: bool,
     /// Colores de definición estándar (BT.601), que hay que convertir para mezclarlo con otros.
     pub sd_color: bool,
+    /// Duración sin perder los últimos fotogramas, que `media.duration` puede dejar fuera por unas centésimas.
+    pub full: f64,
 }
 
 fn seconds(h: &str, m: &str, s: &str) -> f64 {
@@ -136,6 +138,7 @@ pub fn parse_probe(info: &str) -> Result<Probe> {
     let container = info.lines().find(|l| l.starts_with("Input #0")).unwrap_or("");
     let hdr = line.contains("arib-std-b67") || line.contains("smpte2084");
     Ok(Probe {
+        full: duration,
         sd_color: line.contains("bt470bg") || line.contains("smpte170m"),
         needs_proxy: !line.starts_with("h264")
             || !(line.contains("yuv420p,") || line.contains("yuv420p(") || line.contains("yuvj420p"))
@@ -167,6 +170,10 @@ pub fn probe(file: &Path) -> Result<Probe> {
     let time = Regex::new(r"time=(\d+):(\d+):([\d.]+)").unwrap();
     if let Some(c) = time.captures_iter(&log).last() {
         let video = seconds(&c[1], &c[2], &c[3]);
+        // FFmpeg cuenta hasta el último paquete en orden de lectura, un poco antes del final de la imagen.
+        if video > 0.0 && (probe.full == 0.0 || video < probe.full - 0.25) {
+            probe.full = video;
+        }
         if video > 0.0 && (probe.media.duration == 0.0 || video < probe.media.duration) {
             probe.media.duration = video;
         }
