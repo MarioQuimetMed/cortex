@@ -21,7 +21,9 @@ Su recorrido: abrir, revisar lo que la app ya decidió, corregir y exportar.
 5. Los controles nombran su acción. Los errores dicen qué pasó y qué hacer.
 
 No se usan: tarjetas dentro de tarjetas, degradados, brillos, sombras decorativas, emojis como iconos, cursor de mano,
-transiciones entre pantallas ni ventanas emergentes dibujadas en HTML.
+transiciones entre pantallas ni ventanas emergentes dibujadas en HTML. La excepción son las acciones de lo elegido, que van a su lado.
+
+Primero se elige y después se actúa, igual en el guion que en la línea de tiempo: no hay herramientas ni modos, y un clic nunca corta.
 
 ## Color
 
@@ -83,10 +85,14 @@ Se ven aunque Windows tenga las animaciones desactivadas: así saldrán en el vi
 | `Ctrl+O` | Abrir video |
 | `Ctrl+E` | Exportar |
 | `Ctrl+Z`, `Ctrl+Y` | Deshacer, rehacer |
-| `1`, `2`, `3` | Cortar, Destacar, Corregir |
 | Flechas | Moverse por el guion; con `Mayús`, ampliar la selección |
-| `Intro` | Aplicar la herramienta |
-| `Supr` | Cortar o recuperar |
+| `Intro` | Corregir lo elegido en el guion |
+| `D` | Destacar |
+| `+` | Añadir una palabra después |
+| `Supr` | Quitar o recuperar lo elegido |
+| `S` | Dividir en el cursor |
+| `R` | Girar; con `Mayús`, a la izquierda |
+| `Mayús` + flechas, en la línea de tiempo | Elegir una parte |
 | `Ctrl+F` | Buscar en el guion |
 | `Esc` | Cerrar, cancelar o deseleccionar |
 | `Ctrl` + rueda | Acercar la línea de tiempo |

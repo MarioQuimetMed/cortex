@@ -103,14 +103,17 @@ try {
 
   // Gira el segundo video, lo pone primero y quita un trozo del otro.
   await click('.timeline', 0.7, HEAD);
+  if (await js(`!document.querySelector('.sections [aria-label="Mover antes"]')`)) await click('.timeline', 0.7, HEAD);
   await press('Girar a la derecha');
   await press('Mover antes');
   assert.deepEqual(await edits(), [[2, 4, 90, false], [0, 2, 0, false]]);
   await click('.timeline', 0.2, BODY);
   assert.match(await js(`document.querySelector('video').style.transform`), /rotate\(90deg\)/);
   await shot('girado');
-  await click('.timeline', 0.875, BODY, 8, 0.995);
-  await press('Quitar');
+  await click('.timeline', 0.875, BODY, 0, 0.995);
+  assert.equal(await js(`document.querySelector('.track .act').textContent`), 'Quitar', 'la acción aparece junto a lo elegido');
+  await shot('elegido');
+  await js(`document.querySelector('.track .act').click()`);
   const final = await edits();
   assert.equal(final.length, 3);
   assert.equal(final[2][3], true, 'el trozo quitado');
@@ -129,6 +132,63 @@ try {
   const output = path.join(base, 'salida.mp4');
   await js(`window.__TAURI_INTERNALS__.invoke('export_mp4', ${JSON.stringify({ words: doc.words, settings: doc.settings, edits: doc.edits, output })})`);
   execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-i', output, '-vf', 'fps=10,scale=320:-2,tile=6x6', '-frames:v', '1', path.join(shots, 'exportado.png')]);
+
+  // Los gestos de quien edita por primera vez, sobre el video sin dividir.
+  const texts = () => js(`[...document.querySelectorAll('.word')].map((w) => (w.classList.contains('cut') ? '-' : '') + w.textContent)`);
+  const key = async (key, code = key) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: { Enter: 13, Delete: 46, Escape: 27 }[key] ?? key.toUpperCase().charCodeAt(0), ...(type === 'keyDown' && key.length === 1 ? { text: key } : {}) }); await sleep(300); };
+  const word = async (i, count = 1, to = i) => {
+    const box = (n) => js(`(() => { const r = document.querySelector('[data-i="${n}"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const [a, b] = [await box(i), await box(to)];
+    for (let n = 1; n <= count; n++) {
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...a, button: 'left', buttons: 1, clickCount: n });
+      if (to !== i) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...b, button: 'left', buttons: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...b, button: 'left', buttons: 0, clickCount: n });
+    }
+    await sleep(300);
+  };
+  const menu = (label) => js(`[...document.querySelectorAll('.words .act button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === ${JSON.stringify(label)}).click()`);
+
+  await press('Restablecer');
+  assert.deepEqual(await edits(), [[0, 2, 0, false], [2, 4, 0, false]], 'cada video conserva su ajuste');
+  await key('Escape');
+
+  // Dividir y quitar: se va el trozo corto, no el resto del video.
+  await click('.timeline', 0.1, 10);
+  await press('Dividir');
+  await shot('dividido');
+  await press('Quitar');
+  assert.deepEqual((await edits()).map((s) => s[3]), [true, false, false], 'dividir y quitar');
+  assert.deepEqual((await texts()).slice(0, 3), ['-Esta', 'es', 'la']);
+
+  // La palabra que se fue con el ruido se recupera desde el guion.
+  await word(0);
+  await menu('Recuperar');
+  assert.equal((await texts())[0], 'Esta', 'recuperar una palabra quitada con su parte');
+
+  // Un clic no corta; el menú ofrece qué hacer.
+  await word(3);
+  assert(!(await texts()).some((t) => t.startsWith('-')), 'un clic no quita nada');
+  await shot('menu');
+  await menu('Añadir palabra antes');
+  await send('Input.insertText', { text: 'mejor' });
+  await key('Enter');
+  assert.deepEqual((await texts()).slice(2, 5), ['la', 'mejor', 'manera']);
+  await word(0, 2);
+  await send('Input.insertText', { text: 'Hola, esta' });
+  await key('Enter');
+  assert.deepEqual((await texts()).slice(0, 4), ['Hola,', 'esta', 'es', 'la'], 'corregir con doble clic y añadir a la vez');
+
+  // Arrastrar sobre palabras y Supr.
+  await word(1, 1, 2);
+  assert.equal(await js(`document.querySelectorAll('.word.selected').length`), 2);
+  await key('Delete');
+  assert.deepEqual((await texts()).slice(0, 4), ['Hola,', '-esta', '-es', 'la'], 'quitar palabras');
+  await sleep(1000);
+  const { words } = JSON.parse(fs.readFileSync(saved, 'utf8'));
+  assert.equal(new Set(words.map((w) => w.id)).size, 12, 'cada palabra con su número');
+  assert(words.every((w, i) => w.end > w.start && (!i || w.start >= words[i - 1].start)), 'los tiempos siguen en orden');
+  await press('Quitar');
+  assert.match(await js(`document.querySelector('.notice').textContent`), /Primero elige/);
 
   // Cada estilo, tal como se exporta.
   for (const label of ['Rebote', 'Karaoke', 'Impacto', 'Limpio']) {

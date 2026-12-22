@@ -9,7 +9,7 @@ fn main() -> Result<()> {
     let probe = ffmpeg::probe(file)?;
     println!("{:?} copia={} ({:.1?})", probe.media, probe.needs_proxy, t.elapsed());
     let pcm = ffmpeg::extract_pcm(file, speech::RATE, 1, ",highpass=f=80")?;
-    let found = speech::detect(&pcm);
+    let found = speech::without_noise(&pcm, speech::detect(&pcm), &[0.0]);
     let spans = speech::transcription_spans(&found);
     let t = Instant::now();
     let model = whisper::Transcriber::load(whisper::Model::find(&std::env::var("MODELO").unwrap_or_default()))?;

@@ -54,6 +54,44 @@ pub fn detect_parts(pcm: &[f32], starts: &[f64]) -> Vec<Interval> {
     found
 }
 
+/// Quita los ruidos sueltos (un golpe, un roce, el botón de la cámara): cortos, aislados y mucho más flojos que la voz
+/// de su video. Si se quedaran, Whisper colocaría en ellos la primera palabra de lo que viene después.
+pub fn without_noise(pcm: &[f32], speech: Vec<Interval>, starts: &[f64]) -> Vec<Interval> {
+    const MARGIN: f64 = 12.0; // dB
+    const LONGEST: f64 = 0.6;
+    let level = |group: &[Interval]| {
+        let sample = |t: f64| ((t * RATE as f64).round() as usize).min(pcm.len());
+        let mut frames: Vec<f64> = group
+            .iter()
+            .flat_map(|s| pcm[sample(s.start)..sample(s.end)].chunks(HOP))
+            .map(|c| 10.0 * (c.iter().map(|&s| s as f64 * s as f64).sum::<f64>() / c.len() as f64 + 1e-10).log10())
+            .collect();
+        frames.sort_by(f64::total_cmp);
+        frames.get(frames.len() * 9 / 10).copied().unwrap_or(-100.0)
+    };
+    let mut groups: Vec<(usize, Vec<Interval>)> = vec![];
+    for s in speech {
+        let part = starts.iter().rposition(|p| *p <= s.start + 1e-6).unwrap_or(0);
+        match groups.last_mut() {
+            Some((p, group)) if *p == part && s.start - group[group.len() - 1].end < 0.45 => group.push(s),
+            _ => groups.push((part, vec![s])),
+        }
+    }
+    let measured: Vec<(usize, f64, f64)> =
+        groups.iter().map(|(part, g)| (*part, g.iter().map(|s| s.end - s.start).sum(), level(&g[..]))).collect();
+    let voice = |part: usize| {
+        let mut levels: Vec<f64> = measured.iter().filter(|(p, length, _)| *p == part && *length >= 1.0).map(|m| m.2).collect();
+        levels.sort_by(f64::total_cmp);
+        levels.get(levels.len() / 2).copied()
+    };
+    groups
+        .into_iter()
+        .zip(&measured)
+        .filter(|(_, (part, length, level))| *length >= LONGEST || voice(*part).is_none_or(|v| *level > v - MARGIN))
+        .flat_map(|((_, group), _)| group)
+        .collect()
+}
+
 /// Tramos para Whisper: se separan en cada pausa y no pasan de 28 s.
 pub fn transcription_spans(speech: &[Interval]) -> Vec<Interval> {
     let mut spans: Vec<Interval> = vec![];

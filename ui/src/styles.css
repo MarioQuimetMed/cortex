@@ -60,7 +60,8 @@ progress { width: 160px; height: 6px; }
 .side { display: flex; flex-direction: column; min-height: 0; flex: none; }
 .settings { flex: none; min-height: 0; overflow: auto; background: var(--panel); }
 .bottom { flex: none; display: flex; flex-direction: column; background: var(--panel); }
-.track { flex: 1; min-height: 0; }
+.track { position: relative; flex: 1; min-height: 0; }
+.track .act { position: absolute; top: 48px; left: 0; }
 .sections { flex: none; display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow: hidden; white-space: nowrap; }
 .sections .soft { overflow: hidden; text-overflow: ellipsis; padding: 0 8px; }
 .sections input { width: 120px; }
@@ -75,7 +76,7 @@ progress { width: 160px; height: 6px; }
 .script { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--sheet); }
 .find { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .find input { width: 260px; }
-.words { flex: 1; overflow-y: auto; padding: 12px 12px 32px; outline-offset: -2px; }
+.words { position: relative; flex: 1; overflow-y: auto; padding: 44px 12px 48px; outline-offset: -2px; }
 .phrase { display: grid; grid-template-columns: 52px minmax(0, 68ch) 28px; gap: 4px; padding: 4px 0; content-visibility: auto; contain-intrinsic-size: auto 36px; }
 .phrase p { font-size: 17px; line-height: 1.65; }
 .phrase .time { height: 28px; padding: 0; border: 0; background: none; color: var(--soft); justify-content: flex-start; font-size: 12px; }
@@ -89,6 +90,10 @@ progress { width: 160px; height: 6px; }
 .word.match { outline: 2px solid var(--soft); outline-offset: -1px; }
 .word.selected { background: color-mix(in srgb, var(--accent) 28%, var(--sheet)); color: var(--ink); }
 .word.now { box-shadow: inset 0 -3px color-mix(in srgb, var(--accent) 65%, var(--ink)); }
+.word { cursor: text; }
+.words .act { position: absolute; z-index: 1; display: flex; padding: 3px; gap: 2px; border: 1px solid var(--soft); border-radius: 6px; background: var(--panel); }
+.words .act button { border-color: transparent; background: none; padding: 0 8px; }
+.words .act button:hover { background: var(--hover); }
 .why { margin-left: 8px; font-size: 12px; color: var(--pencil); }
 .correction { font: inherit; padding: 0 4px; border: 1px solid var(--accent); border-radius: 2px; background: var(--field); }
 .empty { margin: auto; max-width: 340px; text-align: center; display: grid; gap: 6px; padding: 24px; }

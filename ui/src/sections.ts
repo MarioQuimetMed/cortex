@@ -20,6 +20,17 @@ export function place(sections: Section[]): Placed[] {
   });
 }
 
+/** Vuelve a dejarlo todo, en el orden original. Los videos unidos de otro tamaño siguen siendo secciones: cada uno se ajusta al cuadro. */
+export function restore(sections: Section[]): Section[] {
+  const whole: Section[] = [];
+  for (const s of [...sections].sort((a, b) => a.start - b.start)) {
+    const last = whole.at(-1);
+    if (last && last.area[0] === s.area[0] && last.area[1] === s.area[1]) last.end = s.end;
+    else whole.push({ ...s, turn: 0, zoom: 1, removed: false });
+  }
+  return whole.length === 1 && whole[0]!.area.every((a) => a === 1) ? [] : whole;
+}
+
 /** De la línea de tiempo al video original. */
 export function toSource(placed: Placed[], at: number): number {
   const s = placed.findLast((p) => at >= p.at) ?? placed[0]!;
@@ -87,6 +98,13 @@ export function neighbour(sections: Section[], span: Span, direction: -1 | 1): n
   if (direction < 0) return placed.findLast((p) => !p.removed && p.at < span.from - NEAR)?.at ?? null;
   const next = placed.find((p) => !p.removed && p.at + length(p) > span.to + NEAR);
   return next ? next.at + length(next) : null;
+}
+
+/** Dónde quedan unas palabras seguidas; `null` si las secciones movidas las separaron. */
+export function wordSpan(placed: Placed[], first: { start: number }, last: { end: number }): Span | null {
+  const from = toView(placed, first.start);
+  const to = toView(placed, Math.max(first.start, last.end - 0.01)) + 0.01;
+  return Math.abs(to - from - (last.end - first.start)) < 0.05 ? { from, to } : null;
 }
 
 export const chosen = (sections: Section[], span: Span): Section[] =>

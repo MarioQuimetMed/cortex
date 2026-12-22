@@ -645,6 +645,26 @@ fn une_videos_distintos_sin_desfase() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 #[test]
+fn un_ruido_suelto_no_se_queda_con_la_primera_palabra() {
+    // Ruido flojo en 0,3 s; voz de 1,6 a 4; un «sí» corto en 5 s, algo más bajo; otro ruido en 6,5 s.
+    let parts = [(0.3, 0.5, 0.02), (1.6, 4.0, 0.3), (5.0, 5.3, 0.15), (6.5, 6.7, 0.03)];
+    let pcm: Vec<f32> = (0..8 * 16_000)
+        .map(|i| {
+            let t = i as f64 / 16_000.0;
+            let volume = parts.iter().find(|(a, b, _)| t >= *a && t < *b).map_or(0.0002, |p| p.2);
+            (i as f32 * 0.3).sin() * volume
+        })
+        .collect();
+    let found = speech::detect(&pcm);
+    assert_eq!(found.len(), 4);
+    let voice = speech::without_noise(&pcm, found, &[0.0]);
+    assert_eq!(voice.iter().map(|s| (s.start * 10.0).round() / 10.0).collect::<Vec<_>>(), [1.6, 5.0]);
+    // Sin voz con la que comparar no se descarta nada.
+    let quiet = speech::detect(&pcm[..16_000]);
+    assert_eq!(speech::without_noise(&pcm[..16_000], quiet.clone(), &[0.0]).len(), quiet.len());
+}
+
+#[test]
 fn un_video_ruidoso_no_tapa_la_voz_de_otro() {
     // Primero voz baja con pausas; después otro video mucho más fuerte.
     let voice = |volume: f32| (0..64_000).map(move |i| if i / 16_000 % 2 == 1 { volume * (i as f32 * 0.3).sin() } else { 0.0 });

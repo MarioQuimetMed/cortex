@@ -4,32 +4,28 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { message, open as pickFile, save as pickTarget } from '@tauri-apps/plugin-dialog';
 import {
-  CircleAlert, CircleCheck, FolderOpen, Highlighter, House, PencilLine, Redo2, Scissors, Settings2, Share, Undo2, WandSparkles, X,
+  CircleAlert, CircleCheck, FolderOpen, House, Redo2, Settings2, Share, Undo2, WandSparkles, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Model, type Montage, type Project, type Recent, type Section, type Settings, type Word } from './api';
 import { Inspector } from './components/Inspector';
 import { fileName, Join } from './components/Join';
 import { Preview } from './components/Preview';
-import { Script, type Tool } from './components/Script';
+import { isRemoved, Script } from './components/Script';
 import { SectionBar } from './components/SectionBar';
 import { Splitter, usePanelSize } from './components/Splitter';
 import { Start } from './components/Start';
 import { Timeline } from './components/Timeline';
 import { useHistory } from './history';
 import { EMPTY, Player } from './player';
-import { whole, type Span } from './sections';
+import { chosen, edit, place, restore, toView, whole, wordSpan, type Span } from './sections';
+import { bounds, type Range } from './words';
 
 type Theme = 'system' | 'light' | 'dark';
 interface Work { step: string; progress: number; stopping?: boolean }
 interface Notice { kind: 'error' | 'done'; text: string; path?: string; video?: boolean; update?: boolean }
 
 const EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi'];
-const TOOLS: { id: Tool; label: string; key: string; icon: typeof Scissors }[] = [
-  { id: 'cut', label: 'Cortar', key: '1', icon: Scissors },
-  { id: 'highlight', label: 'Destacar', key: '2', icon: Highlighter },
-  { id: 'edit', label: 'Corregir', key: '3', icon: PencilLine },
-];
 const MOST = 100;
 const player = new Player();
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -75,10 +71,12 @@ export function App() {
   const [model, setModel] = useState<Model>(() => (localStorage.getItem('model') === 'fast' ? 'fast' : 'precise'));
   const modelRef = useRef(model);
   modelRef.current = model;
-  const [tool, setTool] = useState<Tool>('cut');
   const [finding, setFinding] = useState(false);
-  /** Tramo elegido en la línea de tiempo. */
+  /** Lo elegido, en la línea de tiempo o en el guion: elegir en un sitio suelta el otro. */
   const [span, setSpan] = useState<Span | null>(null);
+  const [range, setRange] = useState<Range | null>(null);
+  const select = useCallback((s: Span | null) => { setRange(null); setSpan(s); }, []);
+  const selectWords = useCallback((r: Range | null) => { setSpan(null); setRange(r); }, []);
   /** Videos por unir, en orden; `null` si no se está preparando una unión. */
   const [queue, setQueue] = useState<string[] | null>(null);
   const queueRef = useRef(queue);
@@ -114,10 +112,9 @@ export function App() {
     setMontage(null);
     setProject(p);
     reset({ words: p.words, settings: p.settings, edits: p.edits });
-    setSpan(null);
-    setTool('cut');
+    select(null);
     setFinding(false);
-  }, [reset]);
+  }, [reset, select]);
 
   const docRef = useRef(doc);
   docRef.current = doc;
@@ -266,17 +263,60 @@ export function App() {
   const duration = project?.media.duration ?? 0;
   const sections = useMemo(() => (doc?.edits.length ? doc.edits : whole(duration)), [doc?.edits, duration]);
   const editSections = useCallback((edits: Section[], key?: string) => change((d) => ({ ...d, edits }), key), [change]);
-  // Al deshacer, el tramo marcado puede no corresponder ya a nada.
-  const undoAll = () => { setSpan(null); undo(); };
-  const redoAll = () => { setSpan(null); redo(); };
+  // Al deshacer, lo elegido puede no corresponder ya a nada.
+  const undoAll = () => { select(null); undo(); };
+  const redoAll = () => { select(null); redo(); };
+  const placed = useMemo(() => place(sections), [sections]);
   const scriptWords = useMemo(() => {
     const removed = sections.filter((s) => s.removed);
-    if (!doc || !removed.length) return doc?.words ?? [];
+    if (!doc || !(removed.length || span)) return doc?.words ?? [];
     return doc.words.map((w) => {
       const middle = (w.start + w.end) / 2;
-      return removed.some((s) => middle >= s.start && middle < s.end) ? { ...w, gone: true } : w;
+      const gone = removed.some((s) => middle >= s.start && middle < s.end);
+      const at = span ? toView(placed, middle) : 0;
+      const picked = span !== null && at >= span.from && at <= span.to;
+      return gone || picked ? { ...w, gone, picked } : w;
     });
-  }, [doc?.words, sections]);
+  }, [doc?.words, sections, placed, span]);
+
+  // Lo elegido en el guion también se ve en la línea de tiempo.
+  const [first, end] = range ? bounds(range) : [0, -1];
+  const chosenWords = scriptWords.slice(first, end + 1);
+  const shownSpan = useMemo(() => {
+    const [a, b] = [doc?.words[first], doc?.words[end]];
+    return span ?? (a && b ? wordSpan(placed, a, b) : null);
+  }, [span, doc?.words, first, end, placed]);
+  const removed = range ? chosenWords.length > 0 && isRemoved(chosenWords) : span !== null && chosen(sections, span).every((s) => s.removed);
+
+  /** Quita unas palabras o, si ya lo estaban, las recupera; también las que se fueron con una parte del video. */
+  const removeWords = (r: Range) => {
+    if (!doc) return;
+    const [from, to] = bounds(r);
+    const words = scriptWords.slice(from, to + 1);
+    const back = isRemoved(words);
+    let edits = sections;
+    if (back) {
+      for (const w of words.filter((w) => w.gone)) {
+        const start = toView(place(edits), (w.start + w.end) / 2) - (w.end - w.start) / 2;
+        const more = Math.max(0, 0.25 - (w.end - w.start)) / 2;
+        edits = edit(edits, { from: Math.max(0, start - more), to: Math.min(duration, start + w.end - w.start + more) }, (s) => ({ ...s, removed: false }));
+      }
+    }
+    change((d) => ({
+      ...d, edits: edits === sections ? d.edits : edits,
+      words: d.words.map((w, i) => (i < from || i > to ? w : { ...w, cut: back ? null : w.cut ?? 'manual' as const })),
+    }));
+    select(null);
+  };
+  const remove = () => {
+    if (range) return removeWords(range);
+    if (!span) return setNotice({ kind: 'done', text: 'Primero elige qué quitar: arrastra sobre la onda o sobre las palabras.' });
+    const next = edit(sections, span, (s) => ({ ...s, removed: !removed }));
+    if (next.every((s) => s.removed)) return setNotice({ kind: 'error', text: 'No se puede quitar el video entero. Arrastra sobre la onda para elegir solo una parte.' });
+    setNotice((n) => (n?.path || n?.update ? n : null));
+    editSections(next);
+    select(null);
+  };
 
   const editWords = useCallback((edit: (w: Word[]) => Word[]) => change((d) => ({ ...d, words: edit(d.words) })), [change]);
   const autoHighlight = async () => {
@@ -362,8 +402,6 @@ export function App() {
     if (e.key === 'Escape') { setNotice(null); return; }
     if (!project || queue || typing || e.altKey) return;
     if (e.key === ' ' && (byMouse.current || !target.matches('button, select, input'))) return run(player.toggle);
-    const chosen = TOOLS.find((t) => t.key === e.key);
-    if (chosen && !target.matches('select')) run(() => setTool(chosen.id));
   };
   useEffect(() => {
     const down = (e: KeyboardEvent) => keys.current(e);
@@ -389,13 +427,6 @@ export function App() {
           <button className="icon" onClick={undoAll} disabled={!canUndo} aria-label="Deshacer" title="Deshacer (Ctrl+Z)"><Undo2 /></button>
           <button className="icon" onClick={redoAll} disabled={!canRedo} aria-label="Rehacer" title="Rehacer (Ctrl+Y)"><Redo2 /></button>
           <span className="gap" />
-          <div className="segmented" role="radiogroup" aria-label="Herramienta">
-            {TOOLS.map(({ id, label, key, icon: Icon }) => (
-              <label key={id} title={`${label} (${key})`}>
-                <input type="radio" name="tool" checked={tool === id} onChange={() => setTool(id)} /><Icon />{label}
-              </label>
-            ))}
-          </div>
           <button onClick={() => void autoHighlight()} disabled={!doc.words.length} title="Vuelve a elegir las palabras destacadas"><WandSparkles /><span className="wide-only">Destacar solo</span></button>
           <span className="fill" />
           <button className="icon" onClick={() => void optionsMenu()} aria-label="Opciones" title="Opciones"><Settings2 /></button>
@@ -427,7 +458,7 @@ export function App() {
       ) : (
         <>
           <div className="desk">
-            <Script words={scriptWords} tool={tool} player={player} finding={finding} onEdit={editWords} onCloseFind={() => setFinding(false)} />
+            <Script words={scriptWords} player={player} finding={finding} range={range} onRange={selectWords} onEdit={editWords} onRemove={removeWords} onCloseFind={() => setFinding(false)} />
             <Splitter panel={side} axis="x" label="Ancho del guion" />
             <div className="side" style={{ width: side.size }}>
               {montage ? (
@@ -444,13 +475,13 @@ export function App() {
             {montage && (
               <>
                 <SectionBar
-                  sections={sections} span={span} player={player} duration={duration} onSpan={setSpan} onEdit={editSections}
-                  onReset={() => { setSpan(null); editSections([]); }}
+                  sections={sections} span={span} player={player} duration={duration} removed={removed} onSpan={select} onEdit={editSections}
+                  onRemove={remove} onReset={() => { select(null); editSections(restore(sections)); }}
                 />
                 <div className="track">
                   <Timeline
-                    project={project} words={doc.words} sections={sections} span={span} montage={montage} player={player} theme={shown}
-                    onSpan={setSpan} onEdit={editSections}
+                    project={project} words={doc.words} sections={sections} span={shownSpan} montage={montage} player={player} theme={shown}
+                    removed={removed} onRemove={span ? remove : undefined} onSpan={select} onEdit={editSections}
                   />
                 </div>
               </>

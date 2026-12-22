@@ -10,11 +10,16 @@ Si Windows avisa de que no reconoce el programa, pulsa **Más información** y *
 
 Los proyectos, el modelo y FFmpeg se guardan en `%LOCALAPPDATA%\Cortex`. Para quitar todo rastro, borra esa carpeta y el `.exe`.
 
-### Cortar, mover y girar secciones
+### Quitar, mover y girar partes del video
 
-Debajo de la línea de tiempo cada sección tiene su franja con número. Púlsala para elegirla, o arrastra con Mayús para marcar un
-tramo cualquiera (también con I y O en el cursor). Con el tramo elegido puedes quitarlo (Supr), moverlo arrastrando su franja,
-girarlo (R) o ampliarlo. S divide el video en el cursor. Sin tramo elegido, girar y ampliar valen para todo el video.
+Arrastra sobre la onda para elegir una parte y pulsa «Quitar» (o Supr). Los bordes de lo elegido se pueden ajustar. S divide el
+video en el cursor y deja elegido el trozo más corto; un clic elige otro. Una sección se mueve arrastrando su franja numerada.
+R gira lo elegido o, si no hay nada elegido, todo el video.
+
+### Trabajar con el texto
+
+Elige palabras con un clic o arrastrando: sobre ellas aparece un menú para quitarlas, destacarlas, corregirlas o añadir otras.
+Un doble clic corrige directamente. Quitar palabras quita también su parte del video; corregir y añadir solo cambia el subtítulo.
 
 ### Estilos de subtítulos
 

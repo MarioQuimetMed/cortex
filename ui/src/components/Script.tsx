@@ -1,36 +1,36 @@
 import { Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
-import { RotateCcw, Scissors, X } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Highlighter, PencilLine, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clock, type Word } from '../api';
 import type { Player } from '../player';
+import { bounds, retext, type Range } from '../words';
 
-export type Tool = 'cut' | 'highlight' | 'edit';
-interface Range { anchor: number; focus: number }
+/** Lo que se está escribiendo: el texto de unas palabras o, con `add`, algo nuevo antes (-1) o después (1) de una. */
+interface Editing { from: number; to: number; text: string; add?: -1 | 1 }
 interface Props {
-  /** `gone`: está en una sección quitada. */
-  words: (Word & { gone?: boolean })[]; tool: Tool; player: Player; finding: boolean;
-  onEdit: (edit: (words: Word[]) => Word[]) => void; onCloseFind: () => void;
+  /** `gone`: está en una sección quitada. `picked`: está en la parte elegida en la línea de tiempo. */
+  words: (Word & { gone?: boolean; picked?: boolean })[]; player: Player; finding: boolean;
+  range: Range | null; onRange: (r: Range | null) => void;
+  onEdit: (edit: (words: Word[]) => Word[]) => void; onRemove: (r: Range) => void; onCloseFind: () => void;
 }
 
 const inRange = (i: number, r: Range | null) => r !== null && i >= Math.min(r.anchor, r.focus) && i <= Math.max(r.anchor, r.focus);
 const plain = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
-/** Corta el rango o, si ya estaba cortado entero, lo recupera. */
-const toggleCut = (from: number, to: number) => (words: Word[]) => {
-  const restore = words.slice(from, to + 1).every((w) => w.cut);
-  return words.map((w, i) => (i < from || i > to ? w : { ...w, cut: restore ? null : w.cut ?? 'manual' as const }));
-};
+export const isRemoved = (words: Props['words']) => words.every((w) => w.cut || w.gone);
 const toggleHighlight = (from: number, to: number) => (words: Word[]) => {
   const remove = words.slice(from, to + 1).every((w) => w.highlight);
   return words.map((w, i) => (i < from || i > to ? w : { ...w, highlight: !remove }));
 };
 
-export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Props) {
+export function Script({ words, player, finding, range, onRange, onEdit, onRemove, onCloseFind }: Props) {
   const list = useRef<HTMLDivElement>(null);
-  const [range, setRange] = useState<Range | null>(null);
-  const [editing, setEditing] = useState<number | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  /** Última palabra elegida: las flechas siguen desde ahí aunque ya no haya nada elegido. */
+  const last = useRef(-1);
+  if (range) last.current = range.focus;
   const [query, setQuery] = useState('');
-  const pressed = useRef(false);
+  const [pressing, setPressing] = useState(false);
 
   const phrases = useMemo(() => {
     const groups: { from: number; words: Props['words'] }[] = [];
@@ -51,15 +51,21 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
   const element = (i: number) => list.current?.querySelector<HTMLElement>(`[data-i="${i}"]`);
   const move = (focus: number, extend: boolean) => {
     const i = Math.max(0, Math.min(words.length - 1, focus));
-    setRange((r) => ({ anchor: extend && r ? r.anchor : i, focus: i }));
+    onRange({ anchor: extend && range ? range.anchor : i, focus: i });
     element(i)?.scrollIntoView({ block: 'nearest' });
   };
 
-  const apply = (r: Range, action: Tool = tool) => {
-    const from = Math.min(r.anchor, r.focus);
-    const to = Math.max(r.anchor, r.focus);
-    if (action === 'edit') setEditing(r.focus);
-    else onEdit((action === 'cut' ? toggleCut : toggleHighlight)(from, to));
+  const highlight = (r: Range) => onEdit(toggleHighlight(...bounds(r)));
+  const correct = (r: Range) => {
+    const [from, end] = bounds(r);
+    // Se escribe de una vez, pero sin salir de la frase.
+    let to = from;
+    while (to < end && words[to + 1]?.phrase === words[from]!.phrase) to++;
+    setEditing({ from, to, text: words.slice(from, to + 1).map((w) => w.text).join(' ') });
+  };
+  const add = (r: Range, side: -1 | 1) => {
+    const i = bounds(r)[side < 0 ? 0 : 1];
+    setEditing({ from: i, to: i, text: '', add: side });
   };
 
   // La palabra que suena se marca sin pasar por React: cambia varias veces por segundo.
@@ -81,8 +87,8 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
   }, [words, player, editing]);
 
   const keys = (e: React.KeyboardEvent) => {
-    if (editing !== null || e.ctrlKey || e.altKey) return;
-    const at = range?.focus ?? -1;
+    if (editing !== null || e.ctrlKey || e.altKey || (e.target as HTMLElement).matches('button')) return;
+    const at = Math.min(last.current, words.length - 1);
     const row = phrases.findIndex((p) => at >= p.from && at < p.from + p.words.length);
     const actions: Record<string, () => void> = {
       ArrowRight: () => move(at + 1, e.shiftKey),
@@ -91,10 +97,11 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
       ArrowUp: () => move(phrases[Math.max(0, row - 1)]!.from, e.shiftKey),
       Home: () => move(0, e.shiftKey),
       End: () => move(words.length - 1, e.shiftKey),
-      Enter: () => range && apply(range),
-      F2: () => range && apply(range, 'edit'),
-      Delete: () => range && apply(range, 'cut'),
-      Escape: () => setRange(null),
+      Enter: () => range && correct(range),
+      F2: () => range && correct(range),
+      Insert: () => range && add(range, 1),
+      '+': () => range && add(range, 1),
+      d: () => range && highlight(range),
     };
     if (actions[e.key] && words.length) { e.preventDefault(); actions[e.key]!(); }
   };
@@ -109,17 +116,20 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
     const i = indexOf(e.target);
     if (i === null) return;
     const r = inRange(i, range) ? range! : { anchor: i, focus: i };
-    setRange(r);
-    const chosen = words.slice(Math.min(r.anchor, r.focus), Math.max(r.anchor, r.focus) + 1);
+    onRange(r);
+    const [from, to] = bounds(r);
+    const chosen = words.slice(from, to + 1);
     const phrase = phrases.find((p) => i >= p.from && i < p.from + p.words.length)!;
     const item = (text: string, action: () => void) => MenuItem.new({ text, action });
     const menu = await Menu.new({
       items: await Promise.all([
-        item(chosen.every((w) => w.cut) ? 'Recuperar' : 'Cortar', () => apply(r, 'cut')),
-        item(chosen.every((w) => w.highlight) ? 'Quitar destacado' : 'Destacar', () => apply(r, 'highlight')),
-        item('Corregir…', () => setEditing(i)),
+        item(isRemoved(chosen) ? 'Recuperar' : 'Quitar', () => onRemove(r)),
+        item(chosen.every((w) => w.highlight) ? 'Quitar destacado' : 'Destacar', () => highlight(r)),
+        item('Corregir…', () => correct(r)),
+        item('Añadir palabra antes…', () => add(r, -1)),
+        item('Añadir palabra después…', () => add(r, 1)),
         PredefinedMenuItem.new({ item: 'Separator' }),
-        item(phrase.words.every((w) => w.cut) ? 'Recuperar la frase' : 'Cortar la frase', () => apply({ anchor: phrase.from, focus: phrase.from + phrase.words.length - 1 }, 'cut')),
+        item(isRemoved(phrase.words) ? 'Recuperar la frase' : 'Quitar la frase', () => onRemove({ anchor: phrase.from, focus: phrase.from + phrase.words.length - 1 })),
         item('Reproducir desde aquí', () => { player.seek(words[i]!.start); if (player.paused) player.toggle(); }),
       ]),
     });
@@ -132,12 +142,31 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
     move(back ? matches.findLast((m) => m < at) ?? matches.at(-1)! : matches.find((m) => m > at) ?? matches[0]!, false);
   };
 
-  const commit = (i: number, text: string | null) => {
+  const commit = (value: string | null) => {
     setEditing(null);
-    const clean = text?.trim();
-    if (clean && clean !== words[i]!.text) onEdit((all) => all.map((w, n) => (n === i ? { ...w, text: clean } : w)));
     requestAnimationFrame(() => list.current?.focus());
+    if (!editing || !value?.trim()) return;
+    const { from, to, add } = editing;
+    const beside = words[from]!.text;
+    const text = add ? (add < 0 ? `${value} ${beside}` : `${beside} ${value}`) : value;
+    onEdit((all) => retext(all, from, to, text));
+    onRange(null); // las posiciones pueden haber cambiado
   };
+
+  // El menú va encima de lo elegido o, si no cabe, debajo.
+  const menu = useRef<HTMLDivElement>(null);
+  const shown = range && !pressing && !editing && words[bounds(range)[1]] ? bounds(range) : null;
+  const picked = shown && words.slice(shown[0], shown[1] + 1);
+  useLayoutEffect(() => {
+    const [el, box] = [menu.current, list.current];
+    const first = shown && element(shown[0])?.getBoundingClientRect();
+    const end = shown && element(shown[1])?.getBoundingClientRect();
+    if (!el || !box || !first || !end) return;
+    const area = box.getBoundingClientRect();
+    const above = first.top - area.top - el.offsetHeight - 6;
+    el.style.top = `${(above >= 4 ? above : end.bottom - area.top + 6) + box.scrollTop}px`;
+    el.style.left = `${Math.max(8, Math.min(first.left - area.left, box.clientWidth - el.offsetWidth - 8))}px`;
+  });
 
   return (
     <section className="script" aria-label="Guion">
@@ -162,37 +191,48 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
         </div>
       ) : (
         <div
-          ref={list} className={`words tool-${tool}`} tabIndex={0} role="listbox" aria-multiselectable="true" aria-label="Palabras del guion"
+          ref={list} className="words" tabIndex={0} role="listbox" aria-multiselectable="true" aria-label="Palabras del guion"
           aria-activedescendant={range ? `w${range.focus}` : undefined}
           onKeyDown={keys} onContextMenu={context}
           onPointerDown={(e) => {
-            const i = e.button === 0 ? indexOf(e.target) : null;
-            if (i === null) return;
-            pressed.current = true;
-            setRange((r) => ({ anchor: e.shiftKey && r ? r.anchor : i, focus: i }));
+            if (e.button !== 0) return;
+            const i = indexOf(e.target);
+            if (i === null) return onRange(null);
+            setPressing(true);
+            onRange({ anchor: e.shiftKey && range ? range.anchor : i, focus: i });
           }}
           onPointerOver={(e) => {
-            const i = pressed.current && e.buttons & 1 ? indexOf(e.target) : null;
-            if (i !== null) setRange((r) => (r ? { ...r, focus: i } : r));
+            const i = pressing && e.buttons & 1 ? indexOf(e.target) : null;
+            if (i !== null && range) onRange({ ...range, focus: i });
           }}
           onPointerUp={() => {
-            if (pressed.current && range) apply(range);
-            pressed.current = false;
+            setPressing(false);
+            // Tocar una palabra lleva el video a ella: así se oye antes de decidir.
+            if (pressing && range && range.anchor === range.focus) player.seek(words[range.focus]!.start);
           }}
-          onPointerLeave={() => { pressed.current = false; }}
+          onPointerLeave={() => setPressing(false)}
+          onDoubleClick={(e) => { const i = indexOf(e.target); if (i !== null) correct({ anchor: i, focus: i }); }}
         >
           {phrases.map((p) => {
-            const last = p.from + p.words.length - 1;
-            const touches = (i: number | null | undefined) => i !== null && i !== undefined && i >= p.from && i <= last;
-            const selected = range && Math.min(range.anchor, range.focus) <= last && Math.max(range.anchor, range.focus) >= p.from;
+            const end = p.from + p.words.length - 1;
+            const selected = range && bounds(range)[0] <= end && bounds(range)[1] >= p.from;
             return (
               <Phrase
-                key={p.from} from={p.from} words={p.words} player={player} onEdit={onEdit}
-                range={selected ? range : null} editing={touches(editing) ? editing : null} onCommit={commit}
+                key={p.from} from={p.from} words={p.words} player={player} onRemove={onRemove}
+                range={selected ? range : null} editing={editing && editing.from >= p.from && editing.from <= end ? editing : null} onCommit={commit}
                 matched={matched.size ? matched : null}
               />
             );
           })}
+          {picked && (
+            <div ref={menu} className="act" role="toolbar" aria-label="Palabras elegidas" onClick={() => list.current?.focus()} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+              <button onClick={() => onRemove(range!)} title="También con Supr">{isRemoved(picked) ? <RotateCcw /> : <Trash2 />}{isRemoved(picked) ? 'Recuperar' : 'Quitar'}</button>
+              <button onClick={() => highlight(range!)} title="También con D"><Highlighter />{picked.every((w) => w.highlight) ? 'No destacar' : 'Destacar'}</button>
+              <button onClick={() => correct(range!)} title="También con doble clic"><PencilLine />Corregir</button>
+              <button onClick={() => add(range!, -1)} aria-label="Añadir palabra antes" title="Añadir palabra antes"><Plus />Antes</button>
+              <button onClick={() => add(range!, 1)} aria-label="Añadir palabra después" title="Añadir palabra después"><Plus />Después</button>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -200,8 +240,8 @@ export function Script({ words, tool, player, finding, onEdit, onCloseFind }: Pr
 }
 
 interface PhraseProps {
-  from: number; words: Props['words']; range: Range | null; editing: number | null; matched: Set<number> | null; player: Player;
-  onEdit: Props['onEdit']; onCommit: (i: number, text: string | null) => void;
+  from: number; words: Props['words']; range: Range | null; editing: Editing | null; matched: Set<number> | null; player: Player;
+  onRemove: Props['onRemove']; onCommit: (text: string | null) => void;
 }
 
 const same = (a: PhraseProps, b: PhraseProps) =>
@@ -209,35 +249,39 @@ const same = (a: PhraseProps, b: PhraseProps) =>
   && a.words.length === b.words.length && a.words.every((w, i) => w === b.words[i]);
 
 /** Solo se vuelve a dibujar la frase que cambia; un guion largo tiene miles de palabras. */
-const Phrase = memo(function Phrase({ from, words, range, editing, matched, player, onEdit, onCommit }: PhraseProps) {
-  const cut = words.every((w) => w.cut);
-  const why = [words.some((w) => w.cut === 'repeat') && 'Toma repetida', words.some((w) => w.cut === 'filler') && 'Muletilla', words.some((w) => w.gone) && 'Sección quitada'].filter(Boolean).join(' · ');
+const Phrase = memo(function Phrase({ from, words, range, editing, matched, player, onRemove, onCommit }: PhraseProps) {
+  const cut = isRemoved(words);
+  const why = [words.some((w) => w.cut === 'repeat') && 'Toma repetida', words.some((w) => w.cut === 'filler') && 'Muletilla', words.some((w) => w.gone) && 'Parte quitada'].filter(Boolean).join(' · ');
   return (
     <div className="phrase" role="presentation">
       <button className="time digits" tabIndex={-1} onClick={() => player.seek(words[0]!.start)} title="Ir a este momento">{clock(words[0]!.start)}</button>
       <p>
         {words.map((w, n) => {
           const i = from + n;
-          if (editing === i) return <Correction key={w.id} text={w.text} onDone={(t) => onCommit(i, t)} />;
+          if (editing && !editing.add && i > editing.from && i <= editing.to) return null;
+          const here = editing && editing.from === i ? editing : null;
+          const field = here && <Correction key={`campo-${w.id}`} text={here.text} onDone={onCommit} />;
+          if (here && !here.add) return field;
           const names = ['word'];
           if (w.cut || w.gone) names.push('cut');
           if (w.highlight) names.push('highlight');
-          if (inRange(i, range)) names.push('selected');
+          if (inRange(i, range) || w.picked) names.push('selected');
           if (matched?.has(i)) names.push('match');
-          const state = [w.cut && 'cortada', w.highlight && 'destacada'].filter(Boolean).join(', ');
-          return (
+          const state = [(w.cut || w.gone) && 'quitada', w.highlight && 'destacada'].filter(Boolean).join(', ');
+          const word = (
             <span key={w.id} id={`w${i}`} data-i={i} className={names.join(' ')} role="option" aria-selected={inRange(i, range)} aria-label={state ? `${w.text}, ${state}` : undefined}>
               {w.text}
             </span>
           );
+          return here ? (here.add === -1 ? [field, word] : [word, field]) : word;
         })}
         {why && <span className="why">{why}</span>}
       </p>
       <button
-        className="icon toggle" tabIndex={-1} onClick={() => onEdit(toggleCut(from, from + words.length - 1))}
-        aria-label={cut ? 'Recuperar la frase' : 'Cortar la frase'} title={cut ? 'Recuperar la frase' : 'Cortar la frase'}
+        className="icon toggle" tabIndex={-1} onClick={() => onRemove({ anchor: from, focus: from + words.length - 1 })}
+        aria-label={cut ? 'Recuperar la frase' : 'Quitar la frase'} title={cut ? 'Recuperar la frase' : 'Quitar la frase'}
       >
-        {cut ? <RotateCcw /> : <Scissors />}
+        {cut ? <RotateCcw /> : <Trash2 />}
       </button>
     </div>
   );
@@ -249,9 +293,9 @@ function Correction({ text, onDone }: { text: string; onDone: (t: string | null)
   const close = (t: string | null) => { if (!done.current) { done.current = true; onDone(t); } };
   return (
     <input
-      className="correction" autoFocus value={value} size={Math.max(4, value.length + 1)} aria-label={`Corregir «${text}»`} spellCheck={false}
+      className="correction" autoFocus value={value} size={Math.max(text ? 4 : 12, value.length + 1)} placeholder="Escribe aquí" aria-label={text ? `Corregir «${text}»` : 'Palabra nueva'} spellCheck={false}
       onFocus={(e) => e.target.select()} onChange={(e) => setValue(e.target.value)} onBlur={() => close(value)}
-      onPointerDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === 'Enter') close(value);

@@ -253,7 +253,7 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], langua
     if media.has_audio {
         report(app, "Escuchando el audio", base);
         let pcm = ffmpeg::extract_pcm(source, speech::RATE, 1, ",highpass=f=80")?;
-        speech_found = speech::detect_parts(&pcm, &joined.starts);
+        speech_found = speech::without_noise(&pcm, speech::detect_parts(&pcm, &joined.starts), &joined.starts);
         peaks = speech::waveform(&pcm, 2400);
         let spans = speech::transcription_spans(&speech_found);
         if !spans.is_empty() {
