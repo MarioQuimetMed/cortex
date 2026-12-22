@@ -95,6 +95,8 @@ pub struct Probe {
     pub media: Media,
     /// La ventana (Chromium) no puede reproducirlo tal cual.
     pub needs_proxy: bool,
+    /// Colores de definición estándar (BT.601), que hay que convertir para mezclarlo con otros.
+    pub sd_color: bool,
 }
 
 fn seconds(h: &str, m: &str, s: &str) -> f64 {
@@ -134,6 +136,7 @@ pub fn parse_probe(info: &str) -> Result<Probe> {
     let container = info.lines().find(|l| l.starts_with("Input #0")).unwrap_or("");
     let hdr = line.contains("arib-std-b67") || line.contains("smpte2084");
     Ok(Probe {
+        sd_color: line.contains("bt470bg") || line.contains("smpte170m"),
         needs_proxy: !line.starts_with("h264")
             || !(line.contains("yuv420p,") || line.contains("yuv420p(") || line.contains("yuvj420p"))
             || !(container.contains("mp4") || container.contains("mov")),

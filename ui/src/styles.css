@@ -146,6 +146,14 @@ progress { width: 160px; height: 6px; }
 .recent .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; align-self: end; font-weight: 600; }
 .recent .soft { align-self: start; font-size: 12px; }
 .corner { position: fixed; top: 8px; right: 8px; }
+.join { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 720px; margin: 0 auto; padding: 32px 24px; }
+.join.over { box-shadow: inset 0 0 0 3px var(--accent); }
+.join ol { list-style: none; min-height: 0; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); }
+.join li { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 12px; }
+.join li + li { border-top: 1px solid var(--line); }
+.join li .digits { min-width: 20px; text-align: right; }
+.join .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.join .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .busy { flex: 1; display: grid; place-content: center; justify-items: center; gap: 12px; background: var(--sheet); }
 .busy progress { width: 320px; }
 

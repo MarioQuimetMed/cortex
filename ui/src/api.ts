@@ -13,7 +13,7 @@ export type Pace = 'off' | 'soft' | 'normal' | 'aggressive';
 export type Denoise = 'off' | 'soft' | 'strong';
 export interface Settings { pace: Pace; denoise: Denoise; level: boolean; subtitles: boolean; sfx: string; sfxVolume: number; style: Style }
 export interface Project {
-  id: string; name: string; source: string; preview: string | null;
+  id: string; name: string; folder: string | null; source: string; preview: string | null;
   media: { width: number; height: number; duration: number; fps: number; hasAudio: boolean };
   words: Word[]; peaks: number[]; settings: Settings;
 }
@@ -25,10 +25,10 @@ export interface Font { id: string; label: string; css: string; weight: number }
 export type Model = 'precise' | 'fast';
 export interface AppInfo {
   version: string; capcut: boolean; models: { id: Model; size: number; ready: boolean }[]; fonts: Font[];
-  sounds: { id: string; label: string; path: string }[]; accent: string | null; defaults: Settings; pending: string | null;
+  sounds: { id: string; label: string; path: string }[]; accent: string | null; defaults: Settings; pending: string[];
 }
 export interface Recent {
-  id: string; name: string; duration: number; source: string; available: boolean; thumbnail: string | null; modified: number;
+  id: string; name: string; duration: number; source: string; available: boolean; joined: boolean; thumbnail: string | null; modified: number;
 }
 export interface Exported { path: string; name: string }
 
@@ -41,7 +41,7 @@ export const api = {
   recents: () => invoke<Recent[]>('list_projects'),
   remove: (id: string) => invoke('delete_project', { id }),
   open: (id: string) => invoke<Project>('open_project', { id }),
-  create: (path: string, language: string, model: Model) => invoke<Project>('create_project', { path, language, model }),
+  create: (paths: string[], language: string, model: Model) => invoke<Project>('create_project', { paths, language, model }),
   compute: (words: Word[], settings: Settings) => invoke<Montage>('compute', { words, settings }),
   save: (id: string, words: Word[], settings: Settings) => invoke('save_project', { id, words, settings }),
   /** Video con la voz limpia para la vista previa; `null` si basta el original. */

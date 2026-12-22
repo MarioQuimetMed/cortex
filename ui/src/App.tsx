@@ -9,6 +9,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Model, type Montage, type Project, type Recent, type Settings, type Word } from './api';
 import { Inspector } from './components/Inspector';
+import { fileName, Join } from './components/Join';
 import { Preview } from './components/Preview';
 import { Script, type Tool } from './components/Script';
 import { Splitter, usePanelSize } from './components/Splitter';
@@ -27,6 +28,7 @@ const TOOLS: { id: Tool; label: string; key: string; icon: typeof Scissors }[] =
   { id: 'highlight', label: 'Destacar', key: '2', icon: Highlighter },
   { id: 'edit', label: 'Corregir', key: '3', icon: PencilLine },
 ];
+const MOST = 100;
 const player = new Player();
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -73,6 +75,10 @@ export function App() {
   modelRef.current = model;
   const [tool, setTool] = useState<Tool>('cut');
   const [finding, setFinding] = useState(false);
+  /** Videos por unir, en orden; `null` si no se está preparando una unión. */
+  const [queue, setQueue] = useState<string[] | null>(null);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
   const [dragging, setDragging] = useState(false);
   const { doc, canUndo, canRedo, reset, change, undo, redo } = useHistory();
   const side = usePanelSize('side', 360, 260, () => innerWidth - 420);
@@ -112,20 +118,34 @@ export function App() {
   docRef.current = doc;
   const infoRef = useRef(info);
   infoRef.current = info;
-  const create = useCallback(async (path: string) => {
-    if (!EXTENSIONS.includes(path.split('.').pop()!.toLowerCase())) {
-      setNotice({ kind: 'error', text: 'Ese archivo no es un video compatible. Usa MP4, MOV, MKV, WebM o AVI.' });
-      return;
-    }
+  const create = useCallback(async (paths: string[]) => {
     if (!infoRef.current?.models.find((m) => m.id === modelRef.current)?.ready && !(await downloadModel())) return;
-    const p = await run('Leyendo el video', () => api.create(path, localStorage.getItem('language') ?? 'es', modelRef.current));
-    if (p) show(p);
+    const p = await run('Leyendo el video', () => api.create(paths, localStorage.getItem('language') ?? 'es', modelRef.current));
+    if (p) { setQueue(null); show(p); }
   }, [run, show, downloadModel]);
 
-  const pick = useCallback(async () => {
-    const path = await pickFile({ title: 'Abrir video', filters: [{ name: 'Videos', extensions: EXTENSIONS }] });
-    if (path) await create(path);
+  /** Un video se abre directamente; con varios, primero se elige el orden. */
+  const receive = useCallback((paths: string[]) => {
+    if (running.current || !paths.length) return;
+    const videos = paths.filter((p) => EXTENSIONS.includes(p.split('.').pop()!.toLowerCase()));
+    if (videos.length < paths.length) {
+      setNotice({ kind: 'error', text: `${videos.length ? 'Algunos archivos no son videos compatibles y no se añadieron.' : 'Ese archivo no es un video compatible.'} Usa MP4, MOV, MKV, WebM o AVI.` });
+    } else setNotice(null);
+    if (!videos.length) return;
+    const before = queueRef.current;
+    if (!before && videos.length === 1) return void create(videos);
+    const order = new Intl.Collator('es', { numeric: true });
+    const added = [...new Set(videos)].filter((v) => !before?.includes(v)).sort((a, b) => order.compare(fileName(a), fileName(b)));
+    const all = [...(before ?? []), ...added];
+    if (all.length > MOST) setNotice({ kind: 'error', text: `Se pueden unir hasta ${MOST} videos a la vez. Se quitaron los últimos.` });
+    player.stop();
+    setQueue(all.slice(0, MOST));
   }, [create]);
+
+  const pick = useCallback(async () => {
+    const paths = await pickFile({ title: 'Abrir uno o varios videos', multiple: true, filters: [{ name: 'Videos', extensions: EXTENSIONS }] });
+    if (paths) receive(paths);
+  }, [receive]);
 
   const home = useCallback(() => {
     setProject(null);
@@ -159,7 +179,7 @@ export function App() {
       const before = localStorage.getItem('version');
       localStorage.setItem('version', i.version);
       if (before && before !== i.version) setNotice({ kind: 'done', text: `Cortex se actualizó a la versión ${i.version}.` });
-      if (i.pending) void create(i.pending);
+      receive(i.pending);
       // En segundo plano y sin quejarse: sin internet Cortex funciona igual.
       api.checkUpdate().then((found) => {
         setUpdate(found);
@@ -169,16 +189,16 @@ export function App() {
     refresh();
     const stops = [
       listen<Work>('progress', (e) => setWork((w) => (w ? { ...w, ...e.payload } : w))),
-      listen<string>('open-file', (e) => void create(e.payload)),
+      listen<string[]>('open-files', (e) => receive(e.payload)),
       getCurrentWebview().onDragDropEvent((e) => {
         setDragging(e.payload.type === 'enter' || e.payload.type === 'over');
-        if (e.payload.type === 'drop' && e.payload.paths[0]) void create(e.payload.paths[0]);
+        if (e.payload.type === 'drop') receive(e.payload.paths);
       }),
     ];
     const onResize = () => resized((n) => n + 1);
     addEventListener('resize', onResize);
     return () => { stops.forEach((s) => void s.then((f) => f())); removeEventListener('resize', onResize); };
-  }, [create, fail, refresh]);
+  }, [receive, fail, refresh]);
 
   useEffect(() => { void getCurrentWindow().setTitle(project ? `${project.name} - Cortex` : 'Cortex'); }, [project]);
 
@@ -257,8 +277,10 @@ export function App() {
   const finish = (r: Exported | undefined, done: string) => { if (r) setNotice({ kind: 'done', text: done.replace('%', r.name), path: r.path }); };
   const exportMp4 = async () => {
     if (!project || !doc) return;
+    // Un video unido vive en los datos de Cortex: el resultado se propone junto a los originales.
+    const near = project.folder ? `${project.folder}\\${fileName(project.source)}` : project.source;
     const target = await pickTarget({
-      title: 'Exportar MP4', defaultPath: project.source.replace(/\.[^.\\/]+$/, ' (editado).mp4'), filters: [{ name: 'Video MP4', extensions: ['mp4'] }],
+      title: 'Exportar MP4', defaultPath: near.replace(/\.[^.\\/]+$/, ' (editado).mp4'), filters: [{ name: 'Video MP4', extensions: ['mp4'] }],
     });
     if (target) finish(await run('Exportando el MP4', () => api.exportMp4(doc.words, doc.settings, target)), '%: video exportado.');
   };
@@ -309,7 +331,7 @@ export function App() {
     if (e.ctrlKey && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === 'o') return run(() => void pick());
-      if (!project || typing) return;
+      if (!project || queue || typing) return;
       if (key === 'e') return run(() => void exportMenu());
       if (key === 'f') return run(() => setFinding(true));
       if (key === 'y' || (key === 'z' && e.shiftKey)) return run(redo);
@@ -317,7 +339,7 @@ export function App() {
       return;
     }
     if (e.key === 'Escape') { setNotice(null); return; }
-    if (!project || typing || e.altKey) return;
+    if (!project || queue || typing || e.altKey) return;
     if (e.key === ' ' && (byMouse.current || !target.matches('button, select, input'))) return run(player.toggle);
     const chosen = TOOLS.find((t) => t.key === e.key);
     if (chosen && !target.matches('select')) run(() => setTool(chosen.id));
@@ -334,14 +356,14 @@ export function App() {
 
   if (!info) return notice ? <NoticeBar notice={notice} onClose={() => setNotice(null)} /> : null;
 
-  const editor = project && doc;
+  const editor = !queue && project && doc;
   const busyScreen = work && !editor;
   return (
     <div className="app">
       {editor && (
         <header className="toolbar">
           <button className="icon" onClick={home} disabled={Boolean(work)} aria-label="Inicio" title="Inicio"><House /></button>
-          <button className="icon" onClick={() => void pick()} disabled={Boolean(work)} aria-label="Abrir video" title="Abrir video (Ctrl+O)"><FolderOpen /></button>
+          <button className="icon" onClick={() => void pick()} disabled={Boolean(work)} aria-label="Abrir videos" title="Abrir uno o varios videos (Ctrl+O)"><FolderOpen /></button>
           <span className="gap" />
           <button className="icon" onClick={undo} disabled={!canUndo} aria-label="Deshacer" title="Deshacer (Ctrl+Z)"><Undo2 /></button>
           <button className="icon" onClick={redo} disabled={!canRedo} aria-label="Rehacer" title="Rehacer (Ctrl+Y)"><Redo2 /></button>
@@ -369,6 +391,8 @@ export function App() {
           <p className="digits soft">{Math.round(work.progress * 100)} %</p>
           <button onClick={stop} disabled={work.stopping}>Cancelar</button>
         </main>
+      ) : queue ? (
+        <Join files={queue} dragging={dragging} onChange={(files) => setQueue(files.length ? files : null)} onAdd={() => void pick()} onStart={() => void create(queue)} onCancel={() => { setQueue(null); setNotice(null); }} />
       ) : !editor ? (
         <>
           <Start

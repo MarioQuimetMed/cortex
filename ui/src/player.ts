@@ -125,6 +125,8 @@ export class Player {
     void this.effect.play().catch(() => {});
   };
 
+  stop = () => { if (this.video) this.pause(this.video); };
+
   private pause(video: HTMLVideoElement) {
     this.wanted = false;
     video.pause();

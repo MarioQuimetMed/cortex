@@ -12,7 +12,9 @@ const when = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', hou
 export function Start({ info, recents, language, model, dragging, onLanguage, onSelectModel, onPick, onOpen, onChanged, onModel }: Props) {
   const missing = info.models.find((m) => m.id === model && !m.ready);
   const remove = async (r: Recent) => {
-    const yes = await ask(`Se quitarán los cortes y correcciones de «${r.name}». El video original no se toca.`, {
+    const yes = await ask(r.joined
+      ? `Se borrarán los cortes, las correcciones y el video unido de «${r.name}». Si lo exportaste a CapCut, allí dejará de verse. Tus archivos originales no se tocan.`
+      : `Se quitarán los cortes y correcciones de «${r.name}». El video original no se toca.`, {
       title: 'Quitar proyecto', kind: 'warning', okLabel: 'Quitar', cancelLabel: 'Conservar',
     });
     if (yes) { await api.remove(r.id); onChanged(); }
@@ -20,10 +22,10 @@ export function Start({ info, recents, language, model, dragging, onLanguage, on
   return (
     <main className="start">
       <section className={`drop ${dragging ? 'over' : ''}`}>
-        <h1>Suelta un video para empezar</h1>
-        <p>Cortex quita los silencios y las tomas repetidas, y escribe los subtítulos. El video no sale de tu computadora.</p>
+        <h1>Suelta uno o varios videos para empezar</h1>
+        <p>Cortex quita los silencios y las tomas repetidas, y escribe los subtítulos. Si sueltas varios, los une en uno solo. Nada sale de tu computadora.</p>
         <div className="row">
-          <button className="primary" autoFocus onClick={onPick}><FolderOpen />Abrir video</button>
+          <button className="primary" autoFocus onClick={onPick}><FolderOpen />Abrir videos</button>
           <label>Se habla en{' '}
             <select value={language} onChange={(e) => onLanguage(e.target.value)}>
               <option value="es">español</option><option value="en">inglés</option><option value="pt">portugués</option>

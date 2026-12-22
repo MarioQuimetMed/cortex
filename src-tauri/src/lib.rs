@@ -4,6 +4,7 @@ pub mod ffmpeg;
 pub mod fillers;
 pub mod fonts;
 pub mod gpu;
+pub mod join;
 pub mod model;
 pub mod render;
 pub mod repeats;

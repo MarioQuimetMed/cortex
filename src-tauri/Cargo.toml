@@ -1,6 +1,6 @@
 [package]
 name = "cortex"
-version = "0.4.0"
+version = "0.5.0"
 description = "Corta silencios y repeticiones, subtitula y exporta a CapCut o MP4. Todo en local."
 edition = "2021"
 rust-version = "1.88"

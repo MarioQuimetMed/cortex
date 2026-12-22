@@ -1,4 +1,4 @@
-use cortex_lib::{capcut, ffmpeg, fillers, fonts, model::*, render, repeats::*, sfx, speech, timeline::*, update, voice};
+use cortex_lib::{capcut, ffmpeg, fillers, fonts, join, model::*, render, repeats::*, sfx, speech, timeline::*, update, voice};
 use std::path::Path;
 
 /// Cada palabra dura 0,3 s y cada frase va seguida de 1 s de silencio.
@@ -421,4 +421,71 @@ fn cada_palabra_vuelve_a_su_tramo() {
     let words = place(&late, &spans[1], &spans);
     assert!(words.iter().all(|w| w.end - w.start > 0.07 && w.end <= 5.0), "{words:?}");
     assert!(words.windows(2).all(|w| w[0].end <= w[1].start + 1e-9), "{words:?}");
+}
+
+// ---------- Unión de varios videos ----------
+
+fn clip(file: &Path, video: &str, audio: Option<&str>) {
+    let mut c = ffmpeg::command().unwrap();
+    c.args(["-v", "error", "-y", "-f", "lavfi", "-i", video]);
+    if let Some(audio) = audio {
+        c.args(["-f", "lavfi", "-i", audio]);
+    }
+    let output = c.args(["-c:v", "libx264", "-pix_fmt", "yuv420p"]).arg(file).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+/// Color medio de una franja vertical del cuadro que se ve en ese segundo.
+fn color(file: &Path, at: f64, x: u32) -> [u8; 3] {
+    let output = ffmpeg::command().unwrap()
+        .args(["-v", "error", "-ss", &at.to_string(), "-i"]).arg(file)
+        .args(["-frames:v", "1", "-vf", &format!("crop=20:100:{x}:100,scale=1:1"), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .output().unwrap();
+    output.stdout[..3].try_into().unwrap()
+}
+
+#[test]
+fn une_videos_distintos_sin_desfase() {
+    let folder = std::env::temp_dir().join(format!("cortex-union-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let files = ["it's uno.mp4", "dos ñ.mkv", "tres.mov"].map(|n| folder.join(n));
+    // Tamaño, orientación, velocidad y sonido distintos; el segundo no tiene audio.
+    clip(&files[0], "color=red:s=640x360:r=30:d=1.5", Some("sine=f=440:r=44100:d=1.2"));
+    clip(&files[1], "color=lime:s=360x640:r=25:d=1", None);
+    clip(&files[2], "color=blue:s=320x180:r=30000/1001:d=2", Some("aevalsrc='0.5*sin(2764*t)*gte(t,1)':s=48000:d=2"));
+    let output = folder.join("todo.mp4");
+    let mut seen = vec![];
+    let starts = join::join(&files, &folder.join("partes"), &output, &false.into(), |i, p| seen.push((i, p))).unwrap();
+    for (found, expected) in starts.iter().zip([0.0, 1.5, 2.5]) {
+        assert!((found - expected).abs() < 0.04, "{starts:?}");
+    }
+    let probe = ffmpeg::probe(&output).unwrap();
+    assert_eq!((probe.media.width, probe.media.height, probe.media.fps, probe.media.has_audio), (640, 360, 30.0, true));
+    assert!((probe.media.duration - 4.5).abs() < 0.07, "{}", probe.media.duration);
+    assert!(!probe.needs_proxy, "la ventana debe poder reproducirlo tal cual");
+    // Cada video está en su sitio, y el vertical lleva bandas negras.
+    for (at, x, expected) in [(0.7, 310, [255, 0, 0]), (2.0, 310, [0, 255, 0]), (2.0, 20, [0, 0, 0]), (3.5, 310, [0, 0, 255])] {
+        let found = color(&output, at, x);
+        assert!(found.iter().zip(expected).all(|(a, b): (&u8, u8)| a.abs_diff(b) < 25), "{at} s: {found:?}");
+    }
+    // El tono del tercero empieza un segundo después que él, y el hueco del segundo es silencio.
+    let pcm = ffmpeg::extract_pcm(&output, 16_000, 1, "").unwrap();
+    let from = 16_000 * 13 / 10;
+    let tone = pcm[from..].iter().position(|s| s.abs() > 0.05).unwrap() + from;
+    assert!((tone as f64 / 16_000.0 - (starts[2] + 1.0)).abs() < 0.03, "{}", tone as f64 / 16_000.0);
+    assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1 + 1e-9) && seen.last().unwrap().1 <= 1.0, "el avance no retrocede");
+    assert!(!folder.join("partes").exists());
+
+    let missing = [files[0].clone(), folder.join("no está.mp4")];
+    assert!(join::join(&missing, &folder.join("partes"), &output, &false.into(), |_, _| {}).unwrap_err().contains("no está.mp4"));
+    assert_eq!(join::join(&files, &folder.join("partes"), &output, &true.into(), |_, _| {}).unwrap_err(), ffmpeg::CANCELLED);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+#[test]
+fn un_video_ruidoso_no_tapa_la_voz_de_otro() {
+    // Primero voz baja con pausas; después otro video mucho más fuerte.
+    let voice = |volume: f32| (0..64_000).map(move |i| if i / 16_000 % 2 == 1 { volume * (i as f32 * 0.3).sin() } else { 0.0 });
+    let pcm: Vec<f32> = voice(0.004).chain(voice(0.9)).collect();
+    let found = speech::detect_parts(&pcm, &[0.0, 4.0]);
+    assert_eq!(found.iter().map(|s| s.start.round()).collect::<Vec<_>>(), [1.0, 3.0, 5.0, 7.0]);
+    assert!(speech::detect_parts(&pcm, &[0.0]).len() < 4);
 }

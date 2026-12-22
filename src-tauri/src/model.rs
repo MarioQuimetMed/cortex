@@ -209,6 +209,9 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub source: String,
+    /// Carpeta de los videos originales si `source` es una unión hecha por Cortex.
+    #[serde(default)]
+    pub folder: Option<String>,
     /// Copia ligera, solo si la ventana no puede reproducir el original.
     pub preview: Option<String>,
     pub media: Media,

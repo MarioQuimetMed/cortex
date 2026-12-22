@@ -42,6 +42,18 @@ pub fn detect(pcm: &[f32]) -> Vec<Interval> {
     found
 }
 
+/// Como `detect`, pero cada video unido se mide por su cuenta: el umbral de uno ruidoso no debe tapar la voz de otro.
+/// `starts` son los segundos en que empieza cada uno.
+pub fn detect_parts(pcm: &[f32], starts: &[f64]) -> Vec<Interval> {
+    let sample = |s: f64| ((s * RATE as f64).round() as usize).min(pcm.len());
+    let mut found = vec![];
+    for (i, &start) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).map_or(pcm.len(), |&next| sample(next));
+        found.extend(detect(&pcm[sample(start)..end]).into_iter().map(|s| Interval { start: s.start + start, end: s.end + start }));
+    }
+    found
+}
+
 /// Tramos para Whisper: se separan en cada pausa y no pasan de 28 s.
 pub fn transcription_spans(speech: &[Interval]) -> Vec<Interval> {
     let mut spans: Vec<Interval> = vec![];

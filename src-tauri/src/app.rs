@@ -1,5 +1,5 @@
 //! Puente entre la ventana y el motor.
-use crate::{capcut, ffmpeg, fillers, fonts, gpu, model::*, render, repeats, sfx, speech, timeline, update, voice, whisper};
+use crate::{capcut, ffmpeg, fillers, fonts, gpu, join, model::*, render, repeats, sfx, speech, timeline, update, voice, whisper};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -18,7 +18,7 @@ struct Shared {
     cancel: AtomicBool,
     busy: AtomicBool,
     current: Mutex<Option<Project>>,
-    pending: Mutex<Option<String>>,
+    pending: Mutex<Vec<String>>,
 }
 
 type AppState<'a> = State<'a, Arc<Shared>>;
@@ -84,6 +84,8 @@ struct Recent {
     duration: f64,
     source: String,
     available: bool,
+    /// El video es una unión hecha por Cortex y vive en la carpeta del proyecto.
+    joined: bool,
     thumbnail: Option<PathBuf>,
     modified: u64,
 }
@@ -111,7 +113,7 @@ fn app_info(app: AppHandle, state: AppState) -> Result<Value> {
         "sounds": sounds,
         "accent": accent_color(),
         "defaults": default_settings(),
-        "pending": state.pending.lock().unwrap().take(),
+        "pending": std::mem::take(&mut *state.pending.lock().unwrap()),
     }))
 }
 
@@ -157,6 +159,7 @@ fn list_projects(app: AppHandle) -> Vec<Recent> {
             }
             Some(Recent {
                 available: Path::new(&project.source).exists(),
+                joined: Path::new(&project.source).starts_with(entry.path()),
                 id: project.id,
                 name: project.name,
                 duration: project.media.duration,
@@ -170,7 +173,7 @@ fn list_projects(app: AppHandle) -> Vec<Recent> {
     found
 }
 
-/// Quita el proyecto de la lista. El video original no se toca.
+/// Quita el proyecto de la lista, con el video unido si lo hay. Los videos originales no se tocan.
 #[tauri::command]
 fn delete_project(id: String) -> Result<()> {
     let folder = project_dir(&id)?;
@@ -193,7 +196,10 @@ fn open_project(app: AppHandle, state: AppState, id: String) -> Result<Project> 
 }
 
 #[tauri::command]
-async fn create_project(app: AppHandle, state: AppState<'_>, path: String, language: String, model: String) -> Result<Project> {
+async fn create_project(app: AppHandle, state: AppState<'_>, paths: Vec<PathBuf>, language: String, model: String) -> Result<Project> {
+    if paths.is_empty() || paths.len() > join::MOST {
+        return Err(format!("Elige entre 1 y {} videos.", join::MOST));
+    }
     if !["es", "en", "pt"].contains(&language.as_str()) {
         return Err("Idioma no admitido.".into());
     }
@@ -204,7 +210,7 @@ async fn create_project(app: AppHandle, state: AppState<'_>, path: String, langu
         let id = uuid::Uuid::new_v4().to_string();
         let folder = project_dir(&id)?;
         fs::create_dir_all(&folder).map_err(|e| format!("No se pudo crear el proyecto: {e}"))?;
-        analyze(&app, &shared, &id, Path::new(&path), &language, whisper::Model::find(&model))
+        analyze(&app, &shared, &id, &paths, &language, whisper::Model::find(&model))
             .and_then(|project| save(&project).map(|_| activate(&app, &shared, project)))
             .inspect_err(|_| {
                 let _ = fs::remove_dir_all(&folder);
@@ -213,10 +219,19 @@ async fn create_project(app: AppHandle, state: AppState<'_>, path: String, langu
     .await
 }
 
-fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: &str, model: &whisper::Model) -> Result<Project> {
+fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], language: &str, model: &whisper::Model) -> Result<Project> {
     let cancel = &shared.cancel;
     let folder = project_dir(id)?;
-    report(app, "Leyendo el video", 0.0);
+    report(app, if files.len() > 1 { "Leyendo los videos" } else { "Leyendo el video" }, 0.0);
+    let (mut source, mut starts) = (files[0].clone(), vec![0.0]);
+    if files.len() > 1 {
+        let first: String = source.file_stem().unwrap_or_default().to_string_lossy().chars().take(60).collect();
+        source = folder.join(format!("{first} (+{}).mp4", files.len() - 1));
+        starts = join::join(files, &folder.join("partes"), &source, cancel, |i, p| {
+            report(app, &format!("Uniendo los videos ({} de {})", i + 1, files.len()), p * 0.3);
+        })?;
+    }
+    let source = source.as_path();
     let probe = ffmpeg::probe(source)?;
     let media = probe.media;
     let _ = ffmpeg::thumbnail(source, &media, &folder.join("miniatura.jpg")); // sin miniatura también se puede trabajar
@@ -228,13 +243,13 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: 
     } else {
         None
     };
-    let base = if preview.is_some() { 0.3 } else { 0.02 };
+    let base = if preview.is_some() || files.len() > 1 { 0.3 } else { 0.02 };
 
     let (mut speech_found, mut words, mut peaks) = (vec![], vec![], vec![]);
     if media.has_audio {
         report(app, "Escuchando el audio", base);
         let pcm = ffmpeg::extract_pcm(source, speech::RATE, 1, ",highpass=f=80")?;
-        speech_found = speech::detect(&pcm);
+        speech_found = speech::detect_parts(&pcm, &starts);
         peaks = speech::waveform(&pcm, 2400);
         let spans = speech::transcription_spans(&speech_found);
         if !spans.is_empty() {
@@ -256,6 +271,7 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: 
         id: id.into(),
         name: source.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
         source: source.to_string_lossy().into_owned(),
+        folder: files[0].parent().filter(|_| files.len() > 1).map(|p| p.to_string_lossy().into_owned()),
         preview,
         media,
         language: language.into(),
@@ -480,8 +496,8 @@ fn licenses() -> &'static str {
     include_str!("../licencias.txt")
 }
 
-fn video_argument(args: impl Iterator<Item = String>) -> Option<String> {
-    args.skip(1).find(|a| Path::new(a).is_file())
+fn video_arguments(args: impl Iterator<Item = String>) -> Vec<String> {
+    args.skip(1).filter(|a| Path::new(a).is_file()).collect()
 }
 
 pub fn run() {
@@ -494,15 +510,16 @@ pub fn run() {
         return;
     }
     let shared = Arc::new(Shared::default());
-    *shared.pending.lock().unwrap() = video_argument(std::env::args());
+    *shared.pending.lock().unwrap() = video_arguments(std::env::args());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-            if let Some(path) = video_argument(args.into_iter()) {
-                let _ = app.emit("open-file", path);
+            let paths = video_arguments(args.into_iter());
+            if !paths.is_empty() {
+                let _ = app.emit("open-files", paths);
             }
         }))
         .plugin(
