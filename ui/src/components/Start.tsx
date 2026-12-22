@@ -1,15 +1,16 @@
 import { ask } from '@tauri-apps/plugin-dialog';
 import { Film, FolderOpen, X } from 'lucide-react';
-import { api, clock, fileUrl, type AppInfo, type Recent } from '../api';
+import { api, clock, fileUrl, type AppInfo, type Model, type Recent } from '../api';
 
 interface Props {
-  info: AppInfo; recents: Recent[]; language: string; dragging: boolean;
-  onLanguage: (l: string) => void; onPick: () => void; onOpen: (id: string) => void; onChanged: () => void; onModel: () => void;
+  info: AppInfo; recents: Recent[]; language: string; model: Model; dragging: boolean;
+  onLanguage: (l: string) => void; onSelectModel: (m: Model) => void; onPick: () => void; onOpen: (id: string) => void; onChanged: () => void; onModel: () => void;
 }
 
 const when = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export function Start({ info, recents, language, dragging, onLanguage, onPick, onOpen, onChanged, onModel }: Props) {
+export function Start({ info, recents, language, model, dragging, onLanguage, onSelectModel, onPick, onOpen, onChanged, onModel }: Props) {
+  const missing = info.models.find((m) => m.id === model && !m.ready);
   const remove = async (r: Recent) => {
     const yes = await ask(`Se quitarán los cortes y correcciones de «${r.name}». El video original no se toca.`, {
       title: 'Quitar proyecto', kind: 'warning', okLabel: 'Quitar', cancelLabel: 'Conservar',
@@ -28,10 +29,15 @@ export function Start({ info, recents, language, dragging, onLanguage, onPick, o
               <option value="es">español</option><option value="en">inglés</option><option value="pt">portugués</option>
             </select>
           </label>
+          <label title="La máxima precisión escribe mejor, pero tarda más. Sin tarjeta gráfica, conviene la rápida.">Transcripción{' '}
+            <select value={model} onChange={(e) => onSelectModel(e.target.value as Model)}>
+              <option value="precise">máxima precisión</option><option value="fast">rápida</option>
+            </select>
+          </label>
         </div>
-        {!info.modelReady && (
+        {missing && (
           <div className="model">
-            <p><b>Falta el modelo de voz.</b> Se descarga una sola vez ({Math.round(info.modelSize / 1e6)} MB) y después Cortex funciona sin internet.</p>
+            <p><b>Falta el modelo de voz.</b> Se descarga una sola vez ({Math.round(missing.size / 1e6)} MB) y después Cortex funciona sin internet.</p>
             <button onClick={onModel}>Descargar ahora</button>
           </div>
         )}

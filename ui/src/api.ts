@@ -21,8 +21,10 @@ export interface Clip { source: { start: number; end: number }; at: number }
 export interface Caption { start: number; end: number; words: { text: string; highlight: boolean; start: number }[] }
 export interface Montage { clips: Clip[]; captions: Caption[]; sounds: number[]; duration: number; fontScale: number }
 export interface Font { id: string; label: string; css: string; weight: number }
+/** Modelo de voz: large-v3 completo o su versión turbo. */
+export type Model = 'precise' | 'fast';
 export interface AppInfo {
-  version: string; capcut: boolean; modelReady: boolean; modelSize: number; fonts: Font[];
+  version: string; capcut: boolean; models: { id: Model; size: number; ready: boolean }[]; fonts: Font[];
   sounds: { id: string; label: string; path: string }[]; accent: string | null; defaults: Settings; pending: string | null;
 }
 export interface Recent {
@@ -39,14 +41,14 @@ export const api = {
   recents: () => invoke<Recent[]>('list_projects'),
   remove: (id: string) => invoke('delete_project', { id }),
   open: (id: string) => invoke<Project>('open_project', { id }),
-  create: (path: string, language: string) => invoke<Project>('create_project', { path, language }),
+  create: (path: string, language: string, model: Model) => invoke<Project>('create_project', { path, language, model }),
   compute: (words: Word[], settings: Settings) => invoke<Montage>('compute', { words, settings }),
   save: (id: string, words: Word[], settings: Settings) => invoke('save_project', { id, words, settings }),
   /** Video con la voz limpia para la vista previa; `null` si basta el original. */
   voice: (settings: Settings) => invoke<string | null>('prepare_voice', { settings }),
   markFillers: (words: Word[]) => invoke<Word[]>('mark_fillers', { words }),
   autoHighlight: (words: Word[]) => invoke<Word[]>('auto_highlight', { words }),
-  downloadModel: () => invoke('download_model'),
+  downloadModel: (model: Model) => invoke('download_model', { model }),
   cancel: () => invoke('cancel'),
   exportCapcut: (words: Word[], settings: Settings) => invoke<Exported>('export_capcut', { words, settings }),
   exportMp4: (words: Word[], settings: Settings, output: string) => invoke<Exported>('export_mp4', { words, settings, output }),

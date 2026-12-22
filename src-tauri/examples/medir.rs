@@ -12,7 +12,7 @@ fn main() -> Result<()> {
     let found = speech::detect(&pcm);
     let spans = speech::transcription_spans(&found);
     let t = Instant::now();
-    let model = whisper::Transcriber::load(&whisper::model_path())?;
+    let model = whisper::Transcriber::load(whisper::Model::find(&std::env::var("MODELO").unwrap_or_default()))?;
     println!("modelo cargado en {:.1?}, dispositivo: {:?}", t.elapsed(), model.device);
     let t = Instant::now();
     let raw = model.transcribe(&pcm, &found, &spans, "es", &go, |_| {})?;

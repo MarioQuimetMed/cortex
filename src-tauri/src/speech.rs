@@ -60,6 +60,18 @@ pub fn transcription_spans(speech: &[Interval]) -> Vec<Interval> {
     spans
 }
 
+/// Junta tramos seguidos mientras quepan en los 28 s que Whisper oye de una vez.
+pub fn windows(spans: &[Interval]) -> Vec<&[Interval]> {
+    let (mut found, mut from) = (vec![], 0);
+    for i in 1..=spans.len() {
+        if i == spans.len() || spans[i].end - spans[from].start > 28.0 {
+            found.push(&spans[from..i]);
+            from = i;
+        }
+    }
+    found
+}
+
 pub fn waveform(pcm: &[f32], points: usize) -> Vec<f32> {
     let step = pcm.len().div_ceil(points).max(1);
     let peaks: Vec<f32> = pcm.chunks(step).map(|c| c.iter().fold(0.0, |m: f32, s| m.max(s.abs()))).collect();

@@ -1,10 +1,11 @@
 //! Modelo de voz: descarga verificada y transcripción con tiempos por palabra.
-use crate::{ffmpeg::{data_dir, CANCELLED}, fillers, gpu, model::*, repeats::RawWord, speech};
+use crate::{ffmpeg::{data_dir, CANCELLED}, fillers, gpu, model::*, repeats::{self, RawWord}, speech};
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::c_void,
     fs::{self, OpenOptions},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -12,38 +13,65 @@ use whisper_rs::{
     DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
 };
 
-const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
-const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
-pub const MODEL_SIZE: u64 = 574_041_195;
-
-pub fn model_path() -> PathBuf {
-    std::env::var_os("CORTEX_MODEL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_dir().join("models").join("whisper-large-v3-turbo-q5_0.bin"))
+pub struct Model {
+    pub id: &'static str,
+    file: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+    pub size: u64,
 }
 
-pub fn model_ready() -> bool {
-    fs::metadata(model_path()).is_ok_and(|m| m.len() == MODEL_SIZE)
+/// El primero es el que se usa si no se elige otro.
+pub static MODELS: [Model; 2] = [
+    Model {
+        id: "precise",
+        file: "whisper-large-v3-q5_0.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin",
+        sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+        size: 1_081_140_203,
+    },
+    Model {
+        id: "fast",
+        file: "whisper-large-v3-turbo-q5_0.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        size: 574_041_195,
+    },
+];
+
+impl Model {
+    pub fn find(id: &str) -> &'static Self {
+        MODELS.iter().find(|m| m.id == id).unwrap_or(&MODELS[0])
+    }
+
+    /// `CORTEX_MODELS` cambia la carpeta, útil para pruebas.
+    pub fn path(&self) -> PathBuf {
+        std::env::var_os("CORTEX_MODELS").map_or_else(|| data_dir().join("models"), PathBuf::from).join(self.file)
+    }
+
+    pub fn ready(&self) -> bool {
+        fs::metadata(self.path()).is_ok_and(|m| m.len() == self.size)
+    }
 }
 
 /// Descarga el modelo. Si se interrumpe, la próxima vez continúa donde quedó.
-pub fn download(cancel: &AtomicBool, mut progress: impl FnMut(f64)) -> Result<()> {
-    let path = model_path();
+pub fn download(model: &Model, cancel: &AtomicBool, mut progress: impl FnMut(f64)) -> Result<()> {
+    let path = model.path();
     let partial = path.with_extension("part");
-    let disk = |e: std::io::Error| format!("No se pudo guardar el modelo: {e}. Comprueba que tienes 600 MB libres.");
+    let disk = |e: std::io::Error| format!("No se pudo guardar el modelo: {e}. Comprueba que tienes {} MB libres.", model.size / 1_000_000 + 50);
     fs::create_dir_all(path.parent().unwrap()).map_err(disk)?;
     let mut done = fs::metadata(&partial).map_or(0, |m| m.len());
-    if done > MODEL_SIZE {
+    if done > model.size {
         done = 0;
     }
-    if done < MODEL_SIZE {
+    if done < model.size {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .build()
             .into();
         let network = |e: &dyn std::fmt::Display| format!("No se pudo descargar el modelo de voz. Revisa tu conexión y reintenta. ({e})");
-        let response = agent.get(MODEL_URL).header("Range", format!("bytes={done}-")).call().map_err(|e| network(&e))?;
+        let response = agent.get(model.url).header("Range", format!("bytes={done}-")).call().map_err(|e| network(&e))?;
         let resumed = response.status().as_u16() == 206;
         if !resumed {
             done = 0;
@@ -61,16 +89,16 @@ pub fn download(cancel: &AtomicBool, mut progress: impl FnMut(f64)) -> Result<()
             }
             file.write_all(&buffer[..n]).map_err(disk)?;
             done += n as u64;
-            progress(done as f64 / MODEL_SIZE as f64);
+            progress(done as f64 / model.size as f64);
         }
         file.flush().map_err(disk)?;
-        if done < MODEL_SIZE {
+        if done < model.size {
             return Err("La descarga se cortó. Reintenta y continuará donde quedó.".into());
         }
     }
     let mut hash = Sha256::new();
     std::io::copy(&mut fs::File::open(&partial).map_err(disk)?, &mut hash).map_err(disk)?;
-    if format!("{:x}", hash.finalize()) != MODEL_SHA256 {
+    if format!("{:x}", hash.finalize()) != model.sha256 {
         let _ = fs::remove_file(&partial);
         return Err("El modelo descargado llegó dañado. Vuelve a descargarlo.".into());
     }
@@ -96,13 +124,17 @@ pub struct Transcriber {
     pub device: Option<String>,
 }
 
+unsafe extern "C" fn stopped(cancel: *mut c_void) -> bool {
+    (*(cancel as *const AtomicBool)).load(Ordering::Relaxed)
+}
+
 struct Token {
     bytes: Vec<u8>,
     time: f64,
 }
 
 impl Transcriber {
-    pub fn load(path: &Path) -> Result<Self> {
+    pub fn load(model: &Model) -> Result<Self> {
         whisper_rs::install_logging_hooks(); // sin salida propia de whisper.cpp
         let open = |device: Option<&gpu::Device>| {
             let mut params = WhisperContextParameters::default();
@@ -110,10 +142,10 @@ impl Transcriber {
             params.gpu_device(device.map_or(0, |d| d.index));
             params.flash_attn(false); // incompatible con los tiempos por palabra (DTW)
             params.dtw_parameters(DtwParameters {
-                mode: DtwMode::ModelPreset { model_preset: DtwModelPreset::LargeV3Turbo },
+                mode: DtwMode::ModelPreset { model_preset: if model.id == "fast" { DtwModelPreset::LargeV3Turbo } else { DtwModelPreset::LargeV3 } },
                 ..Default::default()
             });
-            let context = WhisperContext::new_with_params(path.to_string_lossy().as_ref(), params)?;
+            let context = WhisperContext::new_with_params(model.path().to_string_lossy().as_ref(), params)?;
             context.create_state()?; // reserva la memoria de trabajo: aquí falla una tarjeta con poca
             Ok::<_, whisper_rs::WhisperError>(context)
         };
@@ -126,8 +158,7 @@ impl Transcriber {
         Ok(Self { context, device: None })
     }
 
-    /// Transcribe cada tramo por separado: Whisper omite frases repetidas si las oye juntas,
-    /// y aquí justamente hay que verlas todas.
+    /// Whisper oye juntos los tramos que caben en su ventana: con frases sueltas le falta contexto y se inventa palabras.
     pub fn transcribe(
         &self, pcm: &[f32], speech: &[Interval], spans: &[Interval], language: &str,
         cancel: &AtomicBool, mut progress: impl FnMut(f64),
@@ -139,7 +170,8 @@ impl Transcriber {
         let total: f64 = spans.iter().map(|s| s.end - s.start).sum();
         let mut done = 0.0;
         let mut words = vec![];
-        for span in spans {
+        for group in speech::windows(spans) {
+            let span = Interval { start: group[0].start, end: group[group.len() - 1].end };
             if cancel.load(Ordering::Relaxed) {
                 return Err(CANCELLED.into());
             }
@@ -148,10 +180,14 @@ impl Transcriber {
             let mut audio = pcm[(from * rate) as usize..(to * rate) as usize].to_vec();
             audio.resize(audio.len().max(rate as usize * 11 / 10), 0.0); // whisper.cpp rechaza menos de 1 s
 
-            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            let mut params = FullParams::new(if self.device.is_some() {
+                SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }
+            } else {
+                SamplingStrategy::Greedy { best_of: 1 } // comparar opciones en el procesador tarda demasiado
+            });
             params.set_language(Some(language));
             params.set_n_threads(threads as i32);
-            params.set_no_context(true); // cada tramo, por su cuenta; solo recibe la guía
+            params.set_no_context(true); // cada ventana, por su cuenta; solo recibe la guía
             params.set_initial_prompt(fillers::guide(language));
             params.set_single_segment(false);
             params.set_print_progress(false);
@@ -160,8 +196,16 @@ impl Transcriber {
             params.set_print_timestamps(false);
             params.set_suppress_nst(true);
             params.set_token_timestamps(true);
-            params.set_audio_ctx(audio_context(audio.len() as f64 / rate));
-            state.full(params, &audio).map_err(|e| format!("Falló la transcripción: {e}"))?;
+            // SAFETY: `cancel` vive más que `state.full`, lo único que usa la función.
+            unsafe {
+                params.set_abort_callback(Some(stopped));
+                params.set_abort_callback_user_data(cancel as *const AtomicBool as *mut c_void);
+            }
+            let result = state.full(params, &audio);
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED.into());
+            }
+            result.map_err(|e| format!("Falló la transcripción: {e}"))?;
 
             let mut tokens = vec![];
             for segment in state.as_iter() {
@@ -175,7 +219,11 @@ impl Transcriber {
                     tokens.push(Token { bytes: token.to_bytes().unwrap_or_default().to_vec(), time: from + cs as f64 / 100.0 });
                 }
             }
-            words.extend(group_words(&tokens, span, speech));
+            for (span, texts) in group.iter().zip(repeats::by_span(join(&tokens), group)) {
+                if !is_hallucination(&texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ")) {
+                    words.extend(repeats::place(&texts, span, speech));
+                }
+            }
             done += span.end - span.start;
             progress(done / total);
         }
@@ -183,16 +231,8 @@ impl Transcriber {
     }
 }
 
-/// El codificador procesa siempre 30 s; en tramos cortos basta con una parte (1500 = 30 s).
-fn audio_context(seconds: f64) -> i32 {
-    if std::env::var_os("CORTEX_FULL_CONTEXT").is_some() {
-        return 0;
-    }
-    let needed = ((seconds * 50.0).ceil() as u32 + 128).max(512).next_multiple_of(64) as i32;
-    if needed >= 1500 { 0 } else { needed }
-}
-
-fn group_words(tokens: &[Token], span: &Interval, speech: &[Interval]) -> Vec<RawWord> {
+/// Une las piezas en palabras con el momento en que empieza cada una.
+fn join(tokens: &[Token]) -> Vec<(String, f64)> {
     // Un token puede traer media letra acentuada: se unen los bytes antes de leerlos.
     let mut grouped: Vec<(Vec<u8>, f64)> = vec![];
     for t in tokens {
@@ -201,23 +241,9 @@ fn group_words(tokens: &[Token], span: &Interval, speech: &[Interval]) -> Vec<Ra
             _ => grouped.push((t.bytes.clone(), t.time)),
         }
     }
-    let texts: Vec<(String, f64)> = grouped
+    grouped
         .into_iter()
         .map(|(b, time)| (String::from_utf8_lossy(&b).trim().to_string(), time))
         .filter(|(t, _)| !t.is_empty())
-        .collect();
-    if is_hallucination(&texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ")) {
-        return vec![];
-    }
-    let mut words: Vec<RawWord> = vec![];
-    let mut cursor = span.start;
-    for (i, (text, time)) in texts.iter().enumerate() {
-        let start = if i == 0 { span.start } else { time.clamp(cursor, span.end) };
-        let next = texts.get(i + 1).map_or(span.end, |(_, t)| t.clamp(start, span.end));
-        // La palabra termina donde empieza el silencio, si lo hay antes de la siguiente.
-        let end = speech.iter().map(|s| s.end).find(|e| *e > start + 0.05 && *e < next).unwrap_or(next);
-        words.push(RawWord { text: text.clone(), start, end: end.max(start) });
-        cursor = start;
-    }
-    words
+        .collect()
 }

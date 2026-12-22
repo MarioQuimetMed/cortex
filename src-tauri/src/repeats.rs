@@ -14,6 +14,34 @@ pub struct RawWord {
     pub end: f64,
 }
 
+/// Reparte las palabras entre los tramos de voz: cada una va al más cercano, sin volver atrás.
+pub fn by_span(texts: Vec<(String, f64)>, spans: &[Interval]) -> Vec<Vec<(String, f64)>> {
+    let mut found = vec![vec![]; spans.len()];
+    let mut at = 0;
+    for (text, time) in texts {
+        while at + 1 < spans.len() && time - spans[at].end > spans[at + 1].start - time {
+            at += 1;
+        }
+        found[at].push((text, time));
+    }
+    found
+}
+
+/// Da principio y fin a las palabras de un tramo. La primera empieza con él.
+pub fn place(texts: &[(String, f64)], span: &Interval, speech: &[Interval]) -> Vec<RawWord> {
+    let mut words: Vec<RawWord> = vec![];
+    let mut cursor = span.start;
+    for (i, (text, time)) in texts.iter().enumerate() {
+        let start = if i == 0 { span.start } else { time.clamp(cursor, span.end) };
+        let next = texts.get(i + 1).map_or(span.end, |(_, t)| t.clamp(start, span.end));
+        // La palabra termina donde empieza el silencio, si lo hay antes de la siguiente.
+        let end = speech.iter().map(|s| s.end).find(|e| *e > start + 0.05 && *e < next).unwrap_or(next);
+        words.push(RawWord { text: text.clone(), start, end: end.max(start) });
+        cursor = start;
+    }
+    words
+}
+
 /// Agrupa las palabras en frases, por pausas y por puntuación.
 pub fn to_words(raw: Vec<RawWord>, span_starts: &[f64]) -> Vec<Word> {
     let mut words: Vec<Word> = vec![];

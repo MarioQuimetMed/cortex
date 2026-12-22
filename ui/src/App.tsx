@@ -7,7 +7,7 @@ import {
   CircleAlert, CircleCheck, FolderOpen, Highlighter, House, PencilLine, Redo2, Scissors, Settings2, Share, Undo2, WandSparkles, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Montage, type Project, type Recent, type Settings, type Word } from './api';
+import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Model, type Montage, type Project, type Recent, type Settings, type Word } from './api';
 import { Inspector } from './components/Inspector';
 import { Preview } from './components/Preview';
 import { Script, type Tool } from './components/Script';
@@ -68,6 +68,9 @@ export function App() {
   const [work, setWork] = useState<Work | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [language, setLanguage] = useState(() => localStorage.getItem('language') ?? 'es');
+  const [model, setModel] = useState<Model>(() => (localStorage.getItem('model') === 'fast' ? 'fast' : 'precise'));
+  const modelRef = useRef(model);
+  modelRef.current = model;
   const [tool, setTool] = useState<Tool>('cut');
   const [finding, setFinding] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -91,7 +94,7 @@ export function App() {
   }, [fail]);
 
   const downloadModel = useCallback(() => run('Descargando el modelo de voz', async () => {
-    await api.downloadModel();
+    await api.downloadModel(modelRef.current);
     setInfo(await api.info());
     return true;
   }), [run]);
@@ -114,8 +117,8 @@ export function App() {
       setNotice({ kind: 'error', text: 'Ese archivo no es un video compatible. Usa MP4, MOV, MKV, WebM o AVI.' });
       return;
     }
-    if (!infoRef.current?.modelReady && !(await downloadModel())) return;
-    const p = await run('Leyendo el video', () => api.create(path, localStorage.getItem('language') ?? 'es'));
+    if (!infoRef.current?.models.find((m) => m.id === modelRef.current)?.ready && !(await downloadModel())) return;
+    const p = await run('Leyendo el video', () => api.create(path, localStorage.getItem('language') ?? 'es', modelRef.current));
     if (p) show(p);
   }, [run, show, downloadModel]);
 
@@ -369,8 +372,9 @@ export function App() {
       ) : !editor ? (
         <>
           <Start
-            info={info} recents={recents} language={language} dragging={dragging}
+            info={info} recents={recents} language={language} model={model} dragging={dragging}
             onLanguage={(l) => { setLanguage(l); localStorage.setItem('language', l); }}
+            onSelectModel={(m) => { setModel(m); localStorage.setItem('model', m); }}
             onPick={() => void pick()} onOpen={(id) => { setNotice(null); api.open(id).then(show, fail); }} onChanged={refresh} onModel={() => void downloadModel()}
           />
           <button className="icon corner" onClick={() => void optionsMenu()} aria-label="Opciones" title="Opciones"><Settings2 /></button>

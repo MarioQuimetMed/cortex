@@ -106,8 +106,7 @@ fn app_info(app: AppHandle, state: AppState) -> Result<Value> {
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "capcut": capcut::projects_folder().is_some(),
-        "modelReady": whisper::model_ready(),
-        "modelSize": whisper::MODEL_SIZE,
+        "models": whisper::MODELS.iter().map(|m| json!({ "id": m.id, "size": m.size, "ready": m.ready() })).collect::<Vec<_>>(),
         "fonts": fonts::available(),
         "sounds": sounds,
         "accent": accent_color(),
@@ -194,7 +193,7 @@ fn open_project(app: AppHandle, state: AppState, id: String) -> Result<Project> 
 }
 
 #[tauri::command]
-async fn create_project(app: AppHandle, state: AppState<'_>, path: String, language: String) -> Result<Project> {
+async fn create_project(app: AppHandle, state: AppState<'_>, path: String, language: String, model: String) -> Result<Project> {
     if !["es", "en", "pt"].contains(&language.as_str()) {
         return Err("Idioma no admitido.".into());
     }
@@ -205,7 +204,7 @@ async fn create_project(app: AppHandle, state: AppState<'_>, path: String, langu
         let id = uuid::Uuid::new_v4().to_string();
         let folder = project_dir(&id)?;
         fs::create_dir_all(&folder).map_err(|e| format!("No se pudo crear el proyecto: {e}"))?;
-        analyze(&app, &shared, &id, Path::new(&path), &language)
+        analyze(&app, &shared, &id, Path::new(&path), &language, whisper::Model::find(&model))
             .and_then(|project| save(&project).map(|_| activate(&app, &shared, project)))
             .inspect_err(|_| {
                 let _ = fs::remove_dir_all(&folder);
@@ -214,7 +213,7 @@ async fn create_project(app: AppHandle, state: AppState<'_>, path: String, langu
     .await
 }
 
-fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: &str) -> Result<Project> {
+fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: &str, model: &whisper::Model) -> Result<Project> {
     let cancel = &shared.cancel;
     let folder = project_dir(id)?;
     report(app, "Leyendo el video", 0.0);
@@ -241,7 +240,7 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, source: &Path, language: 
         if !spans.is_empty() {
             report(app, "Cargando el modelo de voz", base + 0.02);
             // No se conserva: ocuparía la memoria de la tarjeta que necesita la vista previa.
-            let model = whisper::Transcriber::load(&whisper::model_path())?;
+            let model = whisper::Transcriber::load(model)?;
             let step = format!("Transcribiendo con {}", model.device.as_deref().unwrap_or("el procesador"));
             report(app, &step, base + 0.06);
             let raw = model.transcribe(&pcm, &speech_found, &spans, language, cancel, |p| {
@@ -338,13 +337,13 @@ fn auto_highlight(mut words: Vec<Word>) -> Vec<Word> {
 }
 
 #[tauri::command]
-async fn download_model(app: AppHandle, state: AppState<'_>) -> Result<()> {
+async fn download_model(app: AppHandle, state: AppState<'_>, model: String) -> Result<()> {
     let shared = state.inner().clone();
     let turn = Turn::take(&shared)?;
     background(move || {
         let _turn = turn;
         let mut shown = -1.0;
-        whisper::download(&shared.cancel, |p| {
+        whisper::download(whisper::Model::find(&model), &shared.cancel, |p| {
             if p - shown >= 0.002 || p >= 1.0 {
                 shown = p;
                 report(&app, "Descargando el modelo de voz", p);

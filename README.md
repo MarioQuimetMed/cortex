@@ -5,7 +5,7 @@ Corta silencios y tomas repetidas, subtitula y exporta a CapCut Desktop o a MP4.
 
 ## Usar
 
-Abre `Cortex.exe`. La primera vez descarga el modelo de voz (574 MB); después funciona sin internet.
+Abre `Cortex.exe`. La primera vez descarga el modelo de voz (1,1 GB, o 574 MB si eliges la transcripción rápida); después funciona sin internet.
 Si Windows avisa de que no reconoce el programa, pulsa **Más información** y **Ejecutar de todas formas**: no está firmado.
 
 Los proyectos, el modelo y FFmpeg se guardan en `%LOCALAPPDATA%\Cortex`. Para quitar todo rastro, borra esa carpeta y el `.exe`.

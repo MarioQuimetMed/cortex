@@ -398,3 +398,22 @@ fn se_actualiza_aunque_el_programa_este_abierto() {
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "queda la versión anterior");
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn whisper_oye_juntos_los_tramos_que_caben() {
+    let spans: Vec<Interval> = [(0.0, 10.0), (11.0, 20.0), (21.0, 27.5), (28.5, 30.0), (60.0, 61.0)].map(|(start, end)| Interval { start, end }).into();
+    let sizes: Vec<usize> = speech::windows(&spans).iter().map(|w| w.len()).collect();
+    assert_eq!(sizes, [3, 1, 1]);
+    assert!(speech::windows(&[]).is_empty());
+}
+#[test]
+fn cada_palabra_vuelve_a_su_tramo() {
+    let spans = [Interval { start: 1.0, end: 2.0 }, Interval { start: 4.0, end: 5.0 }, Interval { start: 7.0, end: 8.0 }];
+    // «Hola» se oye un poco antes del tramo; «luego», un poco después de que empiece.
+    let texts = [("Uno", 1.1), ("dos", 1.6), ("Hola", 3.8), ("ahí", 4.5), ("luego", 7.2)].map(|(t, s)| (t.to_string(), s)).to_vec();
+    let found = by_span(texts, &spans);
+    assert_eq!(found.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2, 1]);
+    let words = place(&found[1], &spans[1], &spans);
+    assert_eq!((words[0].start, words[0].end, words[1].end), (4.0, 4.5, 5.0));
+    assert_eq!(place(&found[2], &spans[2], &spans)[0].start, 7.0);
+}

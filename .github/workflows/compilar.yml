@@ -169,7 +169,7 @@ jobs:
           cat > notas.md <<'FIN'
           Descarga **Cortex.exe** y ábrelo con doble clic: no se instala. Funciona en Windows 10 y 11 de 64 bits.
 
-          - La primera vez descarga el modelo de voz (574 MB). Después funciona sin internet.
+          - La primera vez descarga el modelo de voz (1,1 GB). Después funciona sin internet.
           - Windows puede avisar de que no conoce la app, porque no lleva firma digital: elige **Más información** y **Ejecutar de todas formas**.
           FIN
           gh release create "$GITHUB_REF_NAME" Cortex.exe Cortex.exe.sha256 --verify-tag --title "Cortex $GITHUB_REF_NAME" --notes-file notas.md --generate-notes
