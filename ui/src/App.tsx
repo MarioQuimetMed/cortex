@@ -11,7 +11,7 @@ import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Model
 import { Inspector } from './components/Inspector';
 import { fileName, Join } from './components/Join';
 import { Preview } from './components/Preview';
-import { isRemoved, Script } from './components/Script';
+import { isRemoved, Script, type ScriptWord } from './components/Script';
 import { SectionBar } from './components/SectionBar';
 import { Splitter, usePanelSize } from './components/Splitter';
 import { Start } from './components/Start';
@@ -267,7 +267,7 @@ export function App() {
   const undoAll = () => { select(null); undo(); };
   const redoAll = () => { select(null); redo(); };
   const placed = useMemo(() => place(sections), [sections]);
-  const scriptWords = useMemo(() => {
+  const scriptWords = useMemo((): ScriptWord[] => {
     const removed = sections.filter((s) => s.removed);
     if (!doc || !(removed.length || span)) return doc?.words ?? [];
     return doc.words.map((w) => {

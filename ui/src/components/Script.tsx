@@ -1,15 +1,16 @@
 import { Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
 import { Highlighter, PencilLine, Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clock, type Word } from '../api';
 import type { Player } from '../player';
 import { bounds, retext, type Range } from '../words';
 
 /** Lo que se está escribiendo: el texto de unas palabras o, con `add`, algo nuevo antes (-1) o después (1) de una. */
 interface Editing { from: number; to: number; text: string; add?: -1 | 1 }
+/** `gone`: está en una sección quitada. `picked`: está en la parte elegida en la línea de tiempo. */
+export type ScriptWord = Word & { gone?: boolean; picked?: boolean };
 interface Props {
-  /** `gone`: está en una sección quitada. `picked`: está en la parte elegida en la línea de tiempo. */
-  words: (Word & { gone?: boolean; picked?: boolean })[]; player: Player; finding: boolean;
+  words: ScriptWord[]; player: Player; finding: boolean;
   range: Range | null; onRange: (r: Range | null) => void;
   onEdit: (edit: (words: Word[]) => Word[]) => void; onRemove: (r: Range) => void; onCloseFind: () => void;
 }
@@ -31,6 +32,10 @@ export function Script({ words, player, finding, range, onRange, onEdit, onRemov
   if (range) last.current = range.focus;
   const [query, setQuery] = useState('');
   const [pressing, setPressing] = useState(false);
+  // Las frases no se vuelven a dibujar si no cambian: su botón necesita siempre la acción más reciente.
+  const latest = useRef(onRemove);
+  latest.current = onRemove;
+  const removePhrase = useCallback((r: Range) => latest.current(r), []);
 
   const phrases = useMemo(() => {
     const groups: { from: number; words: Props['words'] }[] = [];
@@ -218,7 +223,7 @@ export function Script({ words, player, finding, range, onRange, onEdit, onRemov
             const selected = range && bounds(range)[0] <= end && bounds(range)[1] >= p.from;
             return (
               <Phrase
-                key={p.from} from={p.from} words={p.words} player={player} onRemove={onRemove}
+                key={p.from} from={p.from} words={p.words} player={player} onRemove={removePhrase}
                 range={selected ? range : null} editing={editing && editing.from >= p.from && editing.from <= end ? editing : null} onCommit={commit}
                 matched={matched.size ? matched : null}
               />

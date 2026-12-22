@@ -187,6 +187,15 @@ try {
   const { words } = JSON.parse(fs.readFileSync(saved, 'utf8'));
   assert.equal(new Set(words.map((w) => w.id)).size, 12, 'cada palabra con su número');
   assert(words.every((w, i) => w.end > w.start && (!i || w.start >= words[i - 1].start)), 'los tiempos siguen en orden');
+  // El botón de cada frase, después de haber cambiado otras cosas.
+  const last = `[...document.querySelectorAll('.phrase .toggle')].at(-1).click()`;
+  await js(last);
+  await sleep(300);
+  assert((await texts()).slice(-4).every((t) => t.startsWith('-')), 'quitar la frase');
+  assert.equal((await texts())[1], '-esta', 'lo demás sigue igual');
+  await js(last);
+  await sleep(300);
+  assert(!(await texts()).slice(-4).some((t) => t.startsWith('-')), 'recuperar la frase');
   await press('Quitar');
   assert.match(await js(`document.querySelector('.notice').textContent`), /Primero elige/);
 
