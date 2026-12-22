@@ -114,6 +114,8 @@ try {
   const final = await edits();
   assert.equal(final.length, 3);
   assert.equal(final[2][3], true, 'el trozo quitado');
+  const { width, height } = await js(`(({ width, height }) => ({ width, height }))(document.querySelector('.stage').getBoundingClientRect())`);
+  assert(width > height, 'quitar un trozo no cambia el formato');
   await shot('secciones');
 
   // Se reproduce entero en el orden nuevo y se detiene solo.

@@ -176,7 +176,7 @@ fn subtitulos_quemados_escapan_las_llaves() {
     let media = media(duration, 30.0);
     let montage = build_montage(&words, &speech, &media, &Settings::default(), &[]);
     let ass = render::subtitles(&montage, &Settings::default().style);
-    assert!(ass.contains("(mundo)") && ass.contains("\\c&H4AE1FF&"));
+    assert!(ass.contains("(mundo)") && ass.contains("\\1c&H4AE1FF&"));
 }
 const ANIMATIONS: [Animation; 11] = [
     Animation::None, Animation::Pop, Animation::Left, Animation::Right, Animation::Alternate, Animation::Up, Animation::Down,
@@ -317,7 +317,7 @@ fn partir_sin_mover_no_toca_el_sonido() {
     assert_eq!(mix(&[]), mix(&[section(0.0, 1.5), section(1.5, duration)]));
 }
 #[test]
-fn girar_casi_todo_cambia_el_cuadro_y_girar_un_poco_no() {
+fn girarlo_todo_cambia_el_cuadro_y_girar_una_parte_no() {
     let (words, speech, duration) = script(&["uno dos tres", "cuatro cinco seis", "siete ocho nueve"]);
     let media = media(duration, 30.0);
     let turn = |s: Section| Section { turn: 90, ..s };
@@ -327,6 +327,7 @@ fn girar_casi_todo_cambia_el_cuadro_y_girar_un_poco_no() {
     assert!(whole.clips.iter().all(|c| c.scale == 1.0));
     let part = build(&[section(0.0, 4.3), turn(section(4.3, duration))]);
     assert_eq!(part.canvas, [1080, 1920]);
+    assert_eq!(build(&[section(0.0, 2.4), turn(section(2.4, duration))]).canvas, [1080, 1920]);
     assert_eq!(part.clips.iter().map(|c| (c.scale * 1000.0).round()).collect::<Vec<_>>(), [1000.0, 1000.0, 563.0]);
     // Un video apaisado unido a uno vertical ocupa una franja; al girarlo llena el cuadro.
     let filled = build(&[section(0.0, 4.3), Section { area: [1.0, 607.5 / 1920.0], ..turn(section(4.3, duration)) }]);
@@ -357,7 +358,7 @@ fn el_mp4_sale_en_el_orden_y_con_el_giro_pedidos() {
     render::export(&job, &folder.join("trabajo"), &false.into(), |p| seen.push(p)).unwrap();
     let made = ffmpeg::probe(&output).unwrap();
     assert_eq!((made.media.width, made.media.height), (640, 360));
-    assert!((made.full - montage.duration).abs() < 0.05 && (montage.duration - 2.5).abs() < 0.07, "{} {}", made.full, montage.duration);
+    assert!((made.full - montage.duration).abs() < 0.05 && (montage.duration - 2.45).abs() < 0.07, "{} {}", made.full, montage.duration);
     // Girado a la derecha, lo que estaba a la izquierda queda arriba; a los lados, bandas.
     let near = |found: [u8; 3], expected: [u8; 3]| found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) < 45);
     let area = |at: f64, x: u32, y: u32| {
@@ -374,7 +375,7 @@ fn el_mp4_sale_en_el_orden_y_con_el_giro_pedidos() {
     // El tono acompaña a su sección: suena mientras se ve el verde.
     let pcm = ffmpeg::extract_pcm(&output, 16_000, 1, "").unwrap();
     let loud = |from: f64, to: f64| pcm[(from * 16_000.0) as usize..(to * 16_000.0) as usize].iter().fold(0.0f32, |m, s| m.max(s.abs())) > 0.2;
-    assert!(loud(1.1, 1.8) && !loud(0.1, 0.85) && !loud(2.15, 2.4));
+    assert!(loud(1.1, 1.8) && !loud(0.1, 0.85) && !loud(2.1, 2.3));
     assert!(seen.is_sorted() && seen[seen.len() - 1] <= 1.0);
     std::fs::remove_dir_all(&folder).unwrap();
 }

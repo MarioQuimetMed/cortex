@@ -122,13 +122,12 @@ pub fn build_clips(words: &[Word], speech: &[Interval], duration: f64, fps: f64,
     arrange(&kept(words, speech, duration, pace), &sections(&[], duration), duration, fps)
 }
 
-/// Ajusta cada clip al cuadro final y devuelve su tamaño: se pone de lado si casi todo el video está girado.
+/// Ajusta cada clip al cuadro final y devuelve su tamaño: se pone de lado solo si todo lo que se ve está girado.
+/// Con un reparto a medias, quitar un trozo cambiaría el formato del video sin haberlo pedido.
 fn frame(clips: &mut [Clip], sections: &[Section], media: &Media) -> [u32; 2] {
     let (w, h) = (media.width & !1, media.height & !1);
     let sideways = |turn: u16| turn % 180 == 90;
-    let length = |c: &Clip| c.source.end - c.source.start;
-    let turned: f64 = clips.iter().filter(|c| sideways(c.turn)).map(length).sum();
-    let canvas = if turned > clips.iter().map(length).sum::<f64>() / 2.0 { [h, w] } else { [w, h] };
+    let canvas = if !clips.is_empty() && clips.iter().all(|c| sideways(c.turn)) { [h, w] } else { [w, h] };
     for c in clips {
         let s = &sections[c.section];
         let (mut across, mut down) = (w as f64 * s.area[0].clamp(0.05, 1.0), h as f64 * s.area[1].clamp(0.05, 1.0));
