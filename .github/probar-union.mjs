@@ -37,12 +37,14 @@ try {
   socket.onmessage = (e) => { const m = JSON.parse(e.data); waiting.get(m.id)?.(m); waiting.delete(m.id); };
   const send = (method, params = {}) => new Promise((ok) => { waiting.set(++id, ok); socket.send(JSON.stringify({ id, method, params })); });
   const js = async (expression) => {
-    const { result } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    const { result, error } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (error) throw new Error(error.message);
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? JSON.stringify(result.exceptionDetails.exception));
     return result.result.value;
   };
   const until = async (what, expression) => {
-    for (let i = 0; i < 60; i++) { if (await js(expression)) return; await sleep(500); }
+    for (let i = 0; i < 60; i++) { if (await js(expression).catch(() => false)) return; // la ventana puede estar recargándose
+      await sleep(500); }
     throw new Error(`No ocurrió: ${what}. En pantalla: ${await js('document.body.innerText')}`);
   };
   const shot = async (name) => {
