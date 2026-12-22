@@ -180,11 +180,7 @@ impl Transcriber {
             let mut audio = pcm[(from * rate) as usize..(to * rate) as usize].to_vec();
             audio.resize(audio.len().max(rate as usize * 11 / 10), 0.0); // whisper.cpp rechaza menos de 1 s
 
-            let mut params = FullParams::new(if self.device.is_some() {
-                SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }
-            } else {
-                SamplingStrategy::Greedy { best_of: 1 } // comparar opciones en el procesador tarda demasiado
-            });
+            let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
             params.set_language(Some(language));
             params.set_n_threads(threads as i32);
             params.set_no_context(true); // cada ventana, por su cuenta; solo recibe la guía

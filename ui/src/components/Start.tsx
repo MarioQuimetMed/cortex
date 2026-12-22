@@ -29,7 +29,7 @@ export function Start({ info, recents, language, model, dragging, onLanguage, on
               <option value="es">español</option><option value="en">inglés</option><option value="pt">portugués</option>
             </select>
           </label>
-          <label title="La máxima precisión escribe mejor, pero tarda más. Sin tarjeta gráfica, conviene la rápida.">Transcripción{' '}
+          <label title="La máxima precisión escribe mejor, pero tarda más.">Transcripción{' '}
             <select value={model} onChange={(e) => onSelectModel(e.target.value as Model)}>
               <option value="precise">máxima precisión</option><option value="fast">rápida</option>
             </select>
