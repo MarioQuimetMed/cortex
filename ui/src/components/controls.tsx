@@ -29,13 +29,15 @@ export function Group({ title, folded, children }: { title: string; folded?: boo
   return <section className="group" aria-label={title}><h2>{title}</h2><div className="grid">{children}</div></section>;
 }
 
-export function Segmented<T extends string>({ name, label, options, value, wide, onChange }: {
-  name: string; label: string; options: [T, string][]; value: T; wide?: boolean; onChange: (v: T) => void;
+export function Segmented<T extends string>({ name, label, options, value, wide, blocked, onChange }: {
+  name: string; label: string; options: [T, string][]; value: T; wide?: boolean;
+  /** Opciones que no se pueden elegir, con el motivo. */
+  blocked?: Partial<Record<T, string>>; onChange: (v: T) => void;
 }) {
   return (
     <div className={`segmented ${wide ? 'wide' : ''}`} role="radiogroup" aria-label={label}>
       {options.map(([id, text]) => (
-        <label key={id}><input type="radio" name={name} value={id} checked={value === id} onChange={() => onChange(id)} />{text}</label>
+        <label key={id} title={blocked?.[id]}><input type="radio" name={name} value={id} checked={value === id} disabled={Boolean(blocked?.[id])} onChange={() => onChange(id)} />{text}</label>
       ))}
     </div>
   );

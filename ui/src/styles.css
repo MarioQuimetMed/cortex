@@ -47,6 +47,7 @@ progress { width: 160px; height: 6px; }
 .segmented label { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 3px; }
 .segmented label:hover { background: var(--hover); }
 .segmented input { position: absolute; inset: 0; opacity: 0; }
+.segmented label:has(:disabled) { opacity: .45; background: none; }
 .segmented label:has(:checked) { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .segmented label:has(:focus-visible) { outline: 2px solid color-mix(in srgb, var(--accent) 65%, var(--ink)); outline-offset: 1px; }
 

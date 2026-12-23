@@ -5,6 +5,7 @@ Cortex.exe
 src-tauri/gen/
 src-tauri/bin/ffmpeg.exe
 src-tauri/bin/voz.onnx
+src-tauri/bin/maxima.safetensors
 /samples/
 workspace/
 exports/

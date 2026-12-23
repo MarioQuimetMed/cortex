@@ -13,6 +13,7 @@ execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName Sy
 const video = path.join(base, 'voz.mkv');
 execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=360x640:r=30', '-i', wav, '-c:a', 'pcm_s16le', '-shortest', '-pix_fmt', 'yuv420p', video]);
 
+process.env.CORTEX_WARP = '1'; // aquí no hay tarjeta gráfica: la limpieza máxima va con el Direct3D por software de Windows
 const { app, js } = await open([], base);
 let failure;
 try {
@@ -53,6 +54,23 @@ try {
   assert(same > 18, 'si no hay ruido, la voz no cambia');
   assert.equal(project.language, 'en', 'reconoce el idioma');
   assert.match(text(project.words), /Today we are going to edit this video with CapCut\./);
+  // Limpieza máxima: sin tarjeta tarda más de cien veces lo que dura, así que solo se prueba con un segundo.
+  const short = path.join(base, 'corto.mkv');
+  execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-ss', '0.3', '-i', noisy, '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', short]);
+  console.log(await call('voice_card', {}));
+  await call('create_project', { paths: [short], language: 'en', model: 'fast', names: '' });
+  const max = { ...defaults, denoise: 'max' };
+  const deep = await call('prepare_voice', { settings: max });
+  const folder = path.dirname(deep);
+  assert(fs.existsSync(path.join(folder, 'maxima1.wav')), 'la limpieza máxima se guarda aparte');
+  const [before, after] = [read(short), read(deep.replace(/mp4$/, 'wav'))];
+  const power = (s) => s.reduce((sum, v) => sum + v * v, 0) / s.length;
+  console.log(`máxima: ${(10 * Math.log10(power(after) / power(before))).toFixed(1)} dB respecto al original`);
+  assert(Math.abs(after.length - before.length) < 2000 && power(after) > 0 && power(after) < power(before), 'quita algo y no lo quita todo');
+  const from = Date.now();
+  await call('prepare_voice', { settings: { ...max, clarity: true, level: true } });
+  assert(Date.now() - from < 10000, 'cambiar lo demás no repite la limpieza máxima');
+  await call('create_project', { paths: [video], language: 'auto', model: 'fast', names: 'CapCut' });
   const words = await call('transcribe_again', { language: 'en', model: 'fast', names: 'Cap-Cut Pro' });
   console.log(text(words));
   assert.match(text(words), /very easy/);

@@ -47,6 +47,8 @@ pub enum Denoise {
     Off,
     Soft,
     Strong,
+    /// También quita el eco, con la tarjeta gráfica (src/deep.rs).
+    Max,
 }
 
 /// Forma del resultado.

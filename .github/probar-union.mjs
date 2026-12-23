@@ -199,6 +199,7 @@ try {
   await shot('revisar');
   await js(`[...document.querySelectorAll('.settings button')].find((b) => b.textContent === 'Voz de estudio').scrollIntoView({ block: 'center' })`);
   await shot('voz');
+  await until('sin tarjeta gráfica no se ofrece la limpieza máxima', `document.querySelector('input[name=denoise][value=max]').disabled`);
   const first = await montage();
   const boxes = `[...document.querySelectorAll('.settings details .cuts input[type=checkbox]')]`;
   assert.equal(first.silences.length, await js(`document.querySelector('.settings details').querySelectorAll('li').length`), 'cada silencio en su fila');

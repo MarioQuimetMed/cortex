@@ -16,7 +16,7 @@ export interface Style {
   blur: number; glow: number; glowColor: string; stroke: number; spacing: number; karaoke: boolean;
 }
 export type Pace = 'off' | 'soft' | 'normal' | 'aggressive';
-export type Denoise = 'off' | 'soft' | 'strong';
+export type Denoise = 'off' | 'soft' | 'strong' | 'max';
 export type Format = 'auto' | 'vertical' | 'square' | 'wide';
 export interface Settings {
   pace: Pace;
@@ -45,6 +45,8 @@ export interface Montage {
 }
 /** `own`: importada. `partial`: le faltan letras del español. */
 export interface Font { id: string; label: string; path: string; own: boolean; partial: boolean }
+/** Tarjeta gráfica para la limpieza máxima. `dedicated`: con memoria propia. */
+export interface Card { name: string; dedicated: boolean }
 export interface Sound { id: string; label: string; path: string; own: boolean }
 /** Modelo de voz: large-v3 completo o su versión turbo. */
 export type Model = 'precise' | 'fast';
@@ -85,6 +87,7 @@ export const api = {
   compute: (doc: Doc) => invoke<Montage>('compute', { doc }),
   save: (id: string, doc: Doc) => invoke('save_project', { id, doc }),
   /** Video con la voz limpia para la vista previa; `null` si basta el original. */
+  card: () => invoke<Card | null>('voice_card'),
   voice: (settings: Settings) => invoke<string | null>('prepare_voice', { settings }),
   markRepeats: (words: Word[]) => invoke<Word[]>('mark_repeats', { words }),
   findTakes: (words: Word[]) => invoke<Take[][]>('find_takes', { words }),

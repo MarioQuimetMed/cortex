@@ -1,4 +1,4 @@
-use cortex_lib::{capcut, captions, ffmpeg, fillers, fonts, join, model::*, names, render, repeats::*, sfx, speech, timeline::*, update, voice};
+use cortex_lib::{capcut, captions, deep, ffmpeg, fillers, fonts, join, model::*, names, render, repeats::*, sfx, speech, timeline::*, update, voice};
 use std::path::Path;
 
 /// Cada palabra dura 0,3 s y cada frase va seguida de 1 s de silencio.
@@ -471,6 +471,55 @@ fn quitar_ruido_lo_quita_tambien_en_un_audio_largo_y_no_lo_mueve() {
     assert!(power(&samples[skip..]) < power(&before[skip..]) / 1000.0, "{} {}", power(&samples[skip..]), power(&before[skip..]));
     let cancelled = std::sync::atomic::AtomicBool::new(true);
     assert_eq!(voice::process(&mut samples, &settings, &cancelled, &|_| {}).unwrap_err(), ffmpeg::CANCELLED);
+}
+/// Algo parecido a una vocal con ruido, de un solo canal.
+fn murmur(seconds: f32) -> Vec<f32> {
+    let mut seed = 7u32;
+    (0..(seconds * 48_000.0) as usize).map(|i| {
+        let t = i as f32 / 48_000.0;
+        let tone = |h: f32| (t * 140.0 * h * std::f32::consts::TAU).sin() * (-((h * 140.0 - 600.0) / 700.0).powi(2)).exp();
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (1..20).map(|h| tone(h as f32)).sum::<f32>() * 0.08 * (0.6 + 0.4 * (t * 20.0).sin()) + (seed as f32 / u32::MAX as f32 - 0.5) * 0.04
+    }).collect()
+}
+#[test]
+fn la_limpieza_maxima_da_lo_mismo_que_la_red_original() {
+    // Sin tarjeta gráfica, con el Direct3D por software de Windows: por eso es tan corto.
+    let input = murmur(0.4);
+    let options = deep::Options { software: true, ..Default::default() };
+    let started = std::time::Instant::now();
+    let last = std::cell::Cell::new(0.0);
+    let found = deep::voice(&input, &options, &Default::default(), &|p| last.set(p)).unwrap();
+    println!("0,4 s limpios en {:.1} s", started.elapsed().as_secs_f64());
+    let network = reuse_rs::Offline::load(concat!(env!("CARGO_MANIFEST_DIR"), "/bin/maxima.safetensors")).unwrap();
+    let expected = network.enhance(&input, 48_000).unwrap();
+    assert_eq!((found.len(), expected.len()), (input.len(), input.len()));
+    let power = |s: &mut dyn Iterator<Item = f32>| s.map(|v| (v * v) as f64).sum::<f64>();
+    let (kept, wrong) = (power(&mut expected.iter().copied()), power(&mut expected.iter().zip(&found).map(|(a, b)| a - b)));
+    println!("diferencia con la original: {:.0} dB; queda {:.4} de {:.4}", 10.0 * (kept / wrong).log10(), kept, power(&mut input.iter().copied()));
+    assert!(kept > 1.0, "la red oye algo: {kept}");
+    assert!(kept > wrong * 1e4, "{kept} {wrong}");
+    assert!(last.get() > 0.9 && last.get() <= 1.0);
+}
+#[test]
+fn la_limpieza_maxima_se_puede_cancelar_y_respeta_el_silencio() {
+    let options = deep::Options { software: true, ..Default::default() };
+    assert_eq!(deep::voice(&murmur(0.1), &options, &std::sync::atomic::AtomicBool::new(true), &|_| {}).unwrap_err(), ffmpeg::CANCELLED);
+    assert_eq!(deep::voice(&[0.0; 5000], &options, &Default::default(), &|_| {}).unwrap(), [0.0; 5000]);
+    assert!(deep::voice(&[], &options, &Default::default(), &|_| {}).unwrap().is_empty());
+}
+#[test]
+fn los_trozos_se_unen_sin_que_se_note() {
+    let input = murmur(3.0);
+    for (length, piece) in [(144_000, 48_000), (144_000, 47_000), (50_000, 48_000), (48_001, 48_000), (48_000, 48_000), (100, 48_000), (90_000, 48_000)] {
+        let (input, last) = (&input[..length], std::cell::Cell::new(0.0));
+        let out = deep::pieces(input, piece, |part, from, to| {
+            assert!(part.len() == piece.min(length) && from == last.replace(to) && to > from);
+            Ok(part.to_vec())
+        }).unwrap();
+        assert_eq!((out.len(), last.get()), (length, 1.0));
+        assert!(out.iter().zip(input).all(|(a, b)| (a - b).abs() < 1e-6), "{length} {piece}");
+    }
 }
 #[test]
 fn realzar_la_voz_cambia_el_color_y_no_el_volumen() {

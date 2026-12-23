@@ -1,5 +1,5 @@
 //! Limpia y nivela la voz. El resultado se guarda una vez y lo comparten la vista previa, el MP4 y CapCut.
-use crate::{clean, ffmpeg, model::*, sfx};
+use crate::{clean, deep, ffmpeg, model::*, sfx};
 use std::{
     collections::VecDeque,
     fs,
@@ -15,6 +15,8 @@ const CEILING: f32 = 0.84;
 const HOP: usize = sfx::RATE as usize / 10;
 /// Cambia si cambia el procesado, para no reutilizar audios antiguos.
 const VERSION: u32 = 2;
+/// Lo que deja la limpieza máxima, sin realzar ni nivelar. Tarda minutos y por eso se guarda aparte.
+const DEEP: &str = "maxima1.wav";
 
 pub type Progress<'a> = &'a (dyn Fn(f64) + Sync);
 
@@ -31,15 +33,13 @@ fn center(samples: &[f32]) -> Vec<f32> {
     samples.chunks_exact(2).map(|p| if !opposite { (p[0] + p[1]) / 2.0 } else if left >= right { p[0] } else { p[1] }).collect()
 }
 
-/// Deja solo la voz. `keep` es la parte del original que se conserva.
-fn denoise(samples: &mut [f32], keep: f32, cancel: &AtomicBool, progress: Progress) -> Result<()> {
-    let voice = clean::voice(&center(samples), cancel, progress)?;
-    for (pair, v) in samples.chunks_exact_mut(2).zip(&voice) {
+/// Pone la voz limpia en los dos canales. `keep` es la parte del original que se conserva.
+fn replace(samples: &mut [f32], voice: &[f32], keep: f32) {
+    for (pair, v) in samples.chunks_exact_mut(2).zip(voice) {
         for s in pair {
             *s = *s * keep + v * (1.0 - keep);
         }
     }
-    Ok(())
 }
 
 /// Filtro de segundo orden (fórmulas de Robert Bristow-Johnson).
@@ -209,8 +209,9 @@ pub fn limit(samples: &mut [f32], ceiling: f32) {
 pub fn process(samples: &mut [f32], settings: &Settings, cancel: &AtomicBool, progress: Progress) -> Result<()> {
     match settings.denoise {
         Denoise::Off => {}
-        Denoise::Soft => denoise(samples, 0.2, cancel, progress)?,
-        Denoise::Strong => denoise(samples, 0.0, cancel, progress)?,
+        Denoise::Soft => replace(samples, &clean::voice(&center(samples), cancel, progress)?, 0.2),
+        Denoise::Strong => replace(samples, &clean::voice(&center(samples), cancel, progress)?, 0.0),
+        Denoise::Max => replace(samples, &deep::voice(&center(samples), &Default::default(), cancel, progress)?, 0.0),
     }
     if settings.clarity {
         brighten(samples);
@@ -238,12 +239,31 @@ pub fn audio(project: &Project, settings: &Settings, folder: &Path, cancel: &Ato
     if path.exists() {
         return Ok(Some(path));
     }
-    let mut samples = ffmpeg::extract_pcm(Path::new(&project.source), sfx::RATE, 2, "")?;
-    process(&mut samples, settings, cancel, progress)?;
-    let partial = path.with_extension("part");
-    sfx::write_wav(&partial, &samples, 2)?;
-    fs::rename(&partial, &path).map_err(|e| format!("No se pudo guardar la voz limpia: {e}"))?;
+    let read = |file: &Path| ffmpeg::extract_pcm(file, sfx::RATE, 2, "");
+    let source = Path::new(&project.source);
+    let mut rest = settings.clone();
+    let mut samples = if settings.denoise == Denoise::Max {
+        rest.denoise = Denoise::Off;
+        let deep = folder.join(DEEP);
+        if deep.exists() {
+            read(&deep)?
+        } else {
+            let mut samples = read(source)?;
+            process(&mut samples, &Settings { denoise: Denoise::Max, clarity: false, level: false, ..rest.clone() }, cancel, progress)?;
+            save(&deep, &samples)?;
+            samples
+        }
+    } else {
+        read(source)?
+    };
+    process(&mut samples, &rest, cancel, progress)?;
+    save(&path, &samples)?;
     Ok(Some(path))
+}
+fn save(path: &Path, samples: &[f32]) -> Result<()> {
+    let partial = path.with_extension("part");
+    sfx::write_wav(&partial, samples, 2)?;
+    fs::rename(&partial, path).map_err(|e| format!("No se pudo guardar la voz limpia: {e}"))
 }
 
 /// Copia para la vista previa: la misma imagen, sin recomprimir, con la voz limpia. Así no pueden desfasarse.

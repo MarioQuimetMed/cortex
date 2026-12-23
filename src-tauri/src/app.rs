@@ -1,5 +1,5 @@
 //! Puente entre la ventana y el motor.
-use crate::{capcut, ffmpeg, fillers, fonts, gpu, join, model::*, render, repeats, sfx, speech, timeline, update, voice, whisper};
+use crate::{capcut, deep, ffmpeg, fillers, fonts, gpu, join, model::*, render, repeats, sfx, speech, timeline, update, voice, whisper};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -129,6 +129,12 @@ fn sounds(app: &AppHandle) -> Result<Vec<Value>> {
         sounds.push(json!({ "id": id, "label": sfx::label(&id), "path": path, "own": true }));
     }
     Ok(sounds)
+}
+
+/// Tarjeta con la que se haría la limpieza máxima, o `None` si no hay ninguna.
+#[tauri::command]
+async fn voice_card() -> Result<Option<&'static deep::Card>> {
+    background(|| Ok(deep::card())).await
 }
 
 /// Todas las fuentes que se pueden usar.
@@ -656,7 +662,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, list_fonts, import_fonts, remove_font, list_sounds, import_sounds, remove_sound, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
-            prepare_voice, mark_fillers, mark_repeats, find_takes, transcribe_again, rename_project, auto_highlight, download_model, cancel,
+            voice_card, prepare_voice, mark_fillers, mark_repeats, find_takes, transcribe_again, rename_project, auto_highlight, download_model, cancel,
             export_capcut, export_mp4, export_srt, check_update, install_update, reveal, licenses
         ])
         .run(tauri::generate_context!())

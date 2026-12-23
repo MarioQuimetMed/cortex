@@ -2,6 +2,7 @@ use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
+    process::Command,
 };
 
 /// FFmpeg viaja comprimido dentro del ejecutable (105 MB -> ~33 MB).
@@ -23,5 +24,28 @@ fn main() {
     }
     fs::copy(&saved, Path::new(&out).join("ffmpeg.zst")).unwrap();
     println!("cargo:rustc-env=FFMPEG_SIZE={}", raw.len());
+    shaders(Path::new(&out));
     tauri_build::build();
+}
+
+/// Compila los programas de la tarjeta gráfica (src/deep.rs) con el fxc del SDK de Windows, que ya hace falta para enlazar.
+fn shaders(out: &Path) {
+    println!("cargo:rerun-if-changed=shaders");
+    let kits = Path::new(&env::var_os("ProgramFiles(x86)").expect("solo se compila en Windows")).join("Windows Kits/10/bin");
+    let fxc = fs::read_dir(kits).into_iter().flatten().flatten().map(|e| e.path().join("x64/fxc.exe")).filter(|p| p.exists()).max();
+    let fxc = fxc.expect("falta fxc.exe, del SDK de Windows (ver README)");
+    let programs = ["conv", "linear", "linear_conv", "layer_norm", "norm_stats", "norm_apply", "scan"];
+    std::thread::scope(|scope| {
+        for name in programs {
+            let mut command = Command::new(&fxc);
+            command.args(["/nologo", "/T", "cs_5_0", "/WX"]);
+            // Este es `linear` con la convolución de Mamba delante.
+            let source = if name == "linear_conv" { command.args(["/D", "CAUSAL_CONV=1"]); "linear" } else { name };
+            command.arg("/Fo").arg(out.join(name).with_extension("cso")).arg(format!("shaders/{source}.hlsl"));
+            scope.spawn(move || {
+                let result = command.output().expect("no se pudo ejecutar fxc");
+                assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+            });
+        }
+    });
 }
