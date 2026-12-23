@@ -40,6 +40,7 @@ export async function open(files, base) {
     }
     throw new Error(`No ocurrió: ${what}. En pantalla: ${await js('document.body.innerText')}`);
   };
+  await until('la ventana termina de cargar', `window.__TAURI_INTERNALS__ && document.querySelector('.app')`);
   const shot = async (name) => {
     const { result } = await send('Page.captureScreenshot');
     fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(result.data, 'base64'));
