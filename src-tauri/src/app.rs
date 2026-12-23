@@ -135,6 +135,8 @@ fn default_settings() -> Settings {
     fs::read_to_string(ffmpeg::data_dir().join("settings.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
+        // La forma se decide en cada video.
+        .map(|s| Settings { format: Format::Auto, ..s })
         .unwrap_or_default()
 }
 
@@ -195,14 +197,16 @@ fn open_project(app: AppHandle, state: AppState, id: String) -> Result<Project> 
     Ok(activate(&app, &state, project))
 }
 
+fn check_language(language: &str) -> Result<()> {
+    if ["auto", "es", "en", "pt"].contains(&language) { Ok(()) } else { Err("Idioma no admitido.".into()) }
+}
+
 #[tauri::command]
-async fn create_project(app: AppHandle, state: AppState<'_>, paths: Vec<PathBuf>, language: String, model: String) -> Result<Project> {
+async fn create_project(app: AppHandle, state: AppState<'_>, paths: Vec<PathBuf>, language: String, model: String, names: String) -> Result<Project> {
     if paths.is_empty() || paths.len() > join::MOST {
         return Err(format!("Elige entre 1 y {} videos.", join::MOST));
     }
-    if !["es", "en", "pt"].contains(&language.as_str()) {
-        return Err("Idioma no admitido.".into());
-    }
+    check_language(&language)?;
     let shared = state.inner().clone();
     let turn = Turn::take(&shared)?;
     background(move || {
@@ -210,7 +214,7 @@ async fn create_project(app: AppHandle, state: AppState<'_>, paths: Vec<PathBuf>
         let id = uuid::Uuid::new_v4().to_string();
         let folder = project_dir(&id)?;
         fs::create_dir_all(&folder).map_err(|e| format!("No se pudo crear el proyecto: {e}"))?;
-        analyze(&app, &shared, &id, &paths, &language, whisper::Model::find(&model))
+        analyze(&app, &shared, &id, &paths, &Voice { language: &language, names: &names, model: whisper::Model::find(&model) })
             .and_then(|project| save(&project).map(|_| activate(&app, &shared, project)))
             .inspect_err(|_| {
                 let _ = fs::remove_dir_all(&folder);
@@ -219,7 +223,35 @@ async fn create_project(app: AppHandle, state: AppState<'_>, paths: Vec<PathBuf>
     .await
 }
 
-fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], language: &str, model: &whisper::Model) -> Result<Project> {
+/// Cómo hay que escuchar la voz.
+struct Voice<'a> {
+    /// «auto» para reconocerlo.
+    language: &'a str,
+    names: &'a str,
+    model: &'a whisper::Model,
+}
+
+/// Escribe lo que se dice, con las muletillas y las tomas repetidas ya marcadas. Devuelve también el idioma.
+fn listen(pcm: &[f32], speech: &[Interval], voice: &Voice, cancel: &AtomicBool, mut progress: impl FnMut(&str, f64)) -> Result<(Vec<Word>, String)> {
+    let spans = speech::transcription_spans(speech);
+    if spans.is_empty() {
+        return Ok((vec![], if voice.language == "auto" { "es" } else { voice.language }.into()));
+    }
+    progress("Cargando el modelo de voz", 0.0);
+    // No se conserva: ocuparía la memoria de la tarjeta que necesita la vista previa.
+    let model = whisper::Transcriber::load(voice.model)?;
+    let language = if voice.language == "auto" { model.language(pcm, &spans)? } else { voice.language };
+    let step = format!("Transcribiendo con {}", model.device.as_deref().unwrap_or("el procesador"));
+    progress(&step, 0.04);
+    let raw = model.transcribe(pcm, speech, &spans, language, voice.names, cancel, |p| progress(&step, 0.04 + p * 0.96))?;
+    let mut words = repeats::to_words(raw, &spans.iter().map(|s| s.start).collect::<Vec<_>>());
+    fillers::mark_fillers(&mut words, language);
+    repeats::mark_repeats(&mut words);
+    timeline::auto_highlight(&mut words);
+    Ok((words, language.into()))
+}
+
+fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], voice: &Voice) -> Result<Project> {
     let cancel = &shared.cancel;
     let folder = project_dir(id)?;
     report(app, if files.len() > 1 { "Leyendo los videos" } else { "Leyendo el video" }, 0.0);
@@ -249,27 +281,13 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], langua
     }).collect();
     let base = if preview.is_some() || files.len() > 1 { 0.3 } else { 0.02 };
 
-    let (mut speech_found, mut words, mut peaks) = (vec![], vec![], vec![]);
+    let (mut speech_found, mut words, mut peaks, mut language) = (vec![], vec![], vec![], voice.language.replace("auto", "es"));
     if media.has_audio {
         report(app, "Escuchando el audio", base);
         let pcm = ffmpeg::extract_pcm(source, speech::RATE, 1, ",highpass=f=80")?;
         speech_found = speech::without_noise(&pcm, speech::detect_parts(&pcm, &joined.starts), &joined.starts);
         peaks = speech::waveform(&pcm, 2400);
-        let spans = speech::transcription_spans(&speech_found);
-        if !spans.is_empty() {
-            report(app, "Cargando el modelo de voz", base + 0.02);
-            // No se conserva: ocuparía la memoria de la tarjeta que necesita la vista previa.
-            let model = whisper::Transcriber::load(model)?;
-            let step = format!("Transcribiendo con {}", model.device.as_deref().unwrap_or("el procesador"));
-            report(app, &step, base + 0.06);
-            let raw = model.transcribe(&pcm, &speech_found, &spans, language, cancel, |p| {
-                report(app, &step, base + 0.06 + p * (0.93 - base));
-            })?;
-            words = repeats::to_words(raw, &spans.iter().map(|s| s.start).collect::<Vec<_>>());
-            fillers::mark_fillers(&mut words, language);
-            repeats::mark_repeats(&mut words);
-            timeline::auto_highlight(&mut words);
-        }
+        (words, language) = listen(&pcm, &speech_found, voice, cancel, |step, p| report(app, step, base + 0.02 + p * (0.97 - base)))?;
     }
     Ok(Project {
         id: id.into(),
@@ -278,12 +296,14 @@ fn analyze(app: &AppHandle, shared: &Shared, id: &str, files: &[PathBuf], langua
         folder: files[0].parent().filter(|_| files.len() > 1).map(|p| p.to_string_lossy().into_owned()),
         preview,
         media,
-        language: language.into(),
+        language,
+        names: voice.names.into(),
         speech: speech_found,
         words,
         peaks,
         settings: default_settings(),
         edits,
+        keep: vec![],
     })
 }
 
@@ -293,19 +313,20 @@ fn with_current<T>(shared: &Shared, work: impl FnOnce(&mut Project) -> Result<T>
 }
 
 #[tauri::command]
-fn compute(state: AppState, words: Vec<Word>, settings: Settings, edits: Vec<Section>) -> Result<Montage> {
-    with_current(&state, |p| Ok(timeline::build_montage(&words, &p.speech, &p.media, &settings, &edits)))
+fn compute(state: AppState, doc: Doc) -> Result<Montage> {
+    with_current(&state, |p| Ok(timeline::build_montage(&doc.words, &p.speech, &p.media, &doc.settings, &doc.edits, &doc.keep)))
 }
 
 #[tauri::command]
-fn save_project(state: AppState, id: String, words: Vec<Word>, settings: Settings, edits: Vec<Section>) -> Result<()> {
+fn save_project(state: AppState, id: String, doc: Doc) -> Result<()> {
     with_current(&state, |p| {
         if p.id != id {
             return Ok(()); // guardado tardío de un proyecto ya cerrado
         }
-        p.words = words;
-        p.settings = settings;
-        p.edits = edits;
+        p.words = doc.words;
+        p.settings = doc.settings;
+        p.edits = doc.edits;
+        p.keep = doc.keep;
         let _ = fs::write(ffmpeg::data_dir().join("settings.json"), serde_json::to_string(&p.settings).unwrap_or_default());
         save(p)
     })
@@ -339,6 +360,52 @@ fn mark_fillers(state: AppState, mut words: Vec<Word>) -> Result<Vec<Word>> {
 }
 
 #[tauri::command]
+fn mark_repeats(mut words: Vec<Word>) -> Vec<Word> {
+    repeats::mark_repeats(&mut words);
+    words
+}
+
+/// Tomas de cada repetición, como posiciones en el guion.
+#[tauri::command]
+fn find_takes(words: Vec<Word>) -> Vec<Vec<[usize; 2]>> {
+    repeats::takes(&words)
+}
+
+/// Vuelve a escuchar el video abierto. Los cortes por partes, los ajustes y los silencios se conservan.
+#[tauri::command]
+async fn transcribe_again(app: AppHandle, state: AppState<'_>, language: String, model: String, names: String) -> Result<Vec<Word>> {
+    check_language(&language)?;
+    let shared = state.inner().clone();
+    let turn = Turn::take(&shared)?;
+    background(move || {
+        let _turn = turn;
+        let (id, source, speech) = with_current(&shared, |p| Ok((p.id.clone(), p.source.clone(), p.speech.clone())))?;
+        report(&app, "Escuchando el audio", 0.0);
+        let pcm = ffmpeg::extract_pcm(Path::new(&source), speech::RATE, 1, ",highpass=f=80")?;
+        let voice = Voice { language: &language, names: &names, model: whisper::Model::find(&model) };
+        let (words, language) = listen(&pcm, &speech, &voice, &shared.cancel, |step, p| report(&app, step, 0.03 + p * 0.97))?;
+        with_current(&shared, |p| {
+            if p.id == id {
+                p.language = language;
+                p.names = names.clone();
+            }
+            Ok(())
+        })?;
+        Ok(words)
+    })
+    .await
+}
+
+#[tauri::command]
+fn rename_project(state: AppState, name: String) -> Result<String> {
+    with_current(&state, |p| {
+        p.name = capcut::safe_name(&name);
+        save(p)?;
+        Ok(p.name.clone())
+    })
+}
+
+#[tauri::command]
 fn auto_highlight(mut words: Vec<Word>) -> Vec<Word> {
     timeline::auto_highlight(&mut words);
     words
@@ -366,9 +433,9 @@ fn cancel(state: AppState) {
     state.cancel.store(true, Ordering::SeqCst);
 }
 
-fn prepare(shared: &Shared, words: &[Word], settings: &Settings, edits: &[Section]) -> Result<(Project, Montage)> {
+fn prepare(shared: &Shared, doc: &Doc) -> Result<(Project, Montage)> {
     let project = with_current(shared, |p| Ok(p.clone()))?;
-    let montage = timeline::build_montage(words, &project.speech, &project.media, settings, edits);
+    let montage = timeline::build_montage(&doc.words, &project.speech, &project.media, &doc.settings, &doc.edits, &doc.keep);
     if montage.clips.is_empty() {
         return Err("No queda nada que exportar. Recupera alguna frase o sección.".into());
     }
@@ -379,14 +446,14 @@ fn prepare(shared: &Shared, words: &[Word], settings: &Settings, edits: &[Sectio
 }
 
 #[tauri::command]
-async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings, edits: Vec<Section>) -> Result<Value> {
+async fn export_capcut(state: AppState<'_>, doc: Doc) -> Result<Value> {
     let shared = state.inner().clone();
     let turn = Turn::take(&shared)?;
     background(move || {
         let _turn = turn;
         let root = capcut::projects_folder().ok_or("No se encontró CapCut Desktop. Instálalo, ábrelo una vez y vuelve a exportar.")?;
-        let (project, montage) = prepare(&shared, &words, &settings, &edits)?;
-        let sound = sfx::find(&settings.sfx);
+        let (project, montage) = prepare(&shared, &doc)?;
+        let settings = doc.settings;
         let voice = voice::audio(&project, &settings, &project_dir(&project.id)?, &shared.cancel)?;
         let folder = capcut::write(
             &root,
@@ -397,9 +464,8 @@ async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings
                 settings: &settings,
                 video: Path::new(&project.source),
                 voice: voice.as_deref(),
-                sound: sound.map(|s| (Path::new(""), s)),
+                sounds: vec![],
             },
-            |path| sound.map_or(Ok(()), |s| sfx::write_wav(path, &sfx::samples(s), 1)),
         )?;
         Ok(json!({ "path": folder, "name": folder.file_name().unwrap_or_default().to_string_lossy() }))
     })
@@ -407,12 +473,13 @@ async fn export_capcut(state: AppState<'_>, words: Vec<Word>, settings: Settings
 }
 
 #[tauri::command]
-async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, settings: Settings, edits: Vec<Section>, output: PathBuf) -> Result<Value> {
+async fn export_mp4(app: AppHandle, state: AppState<'_>, doc: Doc, output: PathBuf) -> Result<Value> {
     let shared = state.inner().clone();
     let turn = Turn::take(&shared)?;
     background(move || {
         let _turn = turn;
-        let (project, montage) = prepare(&shared, &words, &settings, &edits)?;
+        let (project, montage) = prepare(&shared, &doc)?;
+        let settings = doc.settings;
         if Path::new(&project.source) == output {
             return Err("Elige otro nombre: ese es el video original.".into());
         }
@@ -433,6 +500,17 @@ async fn export_mp4(app: AppHandle, state: AppState<'_>, words: Vec<Word>, setti
         result.map(|_| json!({ "path": output, "name": output.file_name().unwrap_or_default().to_string_lossy() }))
     })
     .await
+}
+
+#[tauri::command]
+fn export_srt(state: AppState, mut doc: Doc, output: PathBuf) -> Result<Value> {
+    doc.settings.subtitles = true;
+    let (_, montage) = prepare(&state, &doc)?;
+    if montage.captions.is_empty() {
+        return Err("No hay palabras para subtitular.".into());
+    }
+    fs::write(&output, render::srt(&montage.captions)).map_err(|e| format!("No se pudo guardar el archivo de subtítulos: {e}"))?;
+    Ok(json!({ "path": output, "name": output.file_name().unwrap_or_default().to_string_lossy() }))
 }
 
 /// Número de la versión nueva, si la hay.
@@ -525,7 +603,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
-            prepare_voice, mark_fillers, auto_highlight, download_model, cancel, export_capcut, export_mp4, check_update, install_update, reveal, licenses
+            prepare_voice, mark_fillers, mark_repeats, find_takes, transcribe_again, rename_project, auto_highlight, download_model, cancel,
+            export_capcut, export_mp4, export_srt, check_update, install_update, reveal, licenses
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Cortex");

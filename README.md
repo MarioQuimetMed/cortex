@@ -10,6 +10,18 @@ Si Windows avisa de que no reconoce el programa, pulsa **Más información** y *
 
 Los proyectos, el modelo y FFmpeg se guardan en `%LOCALAPPDATA%\Cortex`. Para quitar todo rastro, borra esa carpeta y el `.exe`.
 
+### Los tres pasos
+
+1. **Cortes.** Cuánto dura ahora y cuánto se quitó. Cada silencio, cada toma repetida y cada muletilla se puede oír y recuperar; en las
+   repeticiones se elige qué toma se queda. «Ajuste fino» cambia la pausa mínima y el respiro. Si la transcripción salió mal, desde aquí
+   se repite con otro idioma o con los nombres difíciles escritos.
+2. **Estilo.** Un estilo de partida con su muestra, palabras destacadas, colores, tamaño y movimiento. Los estilos propios se guardan
+   con un nombre. El subtítulo se coloca arrastrándolo sobre el video.
+3. **Exportar.** Doce sonidos que se van turnando, la forma (original, 9:16, 1:1 o 16:9), el nombre y el resultado: proyecto de CapCut, MP4 o
+   subtítulos SRT.
+
+En «Nombres», antes de abrir el video, escribe las marcas y los apellidos que dices: así salen bien en los subtítulos.
+
 ### Quitar, mover y girar partes del video
 
 Arrastra sobre la onda para elegir una parte y pulsa «Quitar» (o Supr). Los bordes de lo elegido se pueden ajustar. S divide el
@@ -23,7 +35,7 @@ Un doble clic corrige directamente. Quitar palabras quita también su parte del 
 
 ### Estilos de subtítulos
 
-«Neón», «Rebote», «Karaoke», «Impacto» y «Limpio» son puntos de partida: fuentes, tamaños, colores, brillo, desenfoque, entrada, salida
+Los diez estilos son puntos de partida: fuentes, tamaños, colores, brillo, desenfoque, entrada, salida
 y ritmo se pueden cambiar. La vista previa y el MP4 usan las mismas cuentas. CapCut recibe el texto, el lugar y el movimiento, pero no
 el brillo, el desenfoque, las transparencias ni el color de «Karaoke».
 
@@ -68,6 +80,7 @@ La etiqueta espera a que termine la compilación de `main` y publica ese mismo `
 | `src-tauri/src/voice.rs` | Quita el ruido (RNNoise) y nivela el volumen de la voz |
 | `src-tauri/src/whisper.rs` | Descarga el modelo y transcribe |
 | `src-tauri/src/gpu.rs` | Elige la tarjeta gráfica para transcribir y para el video |
+| `src-tauri/src/names.rs` | Escribe bien los nombres y marcas que se le indican |
 | `src-tauri/src/fillers.rs` | Encuentra muletillas y titubeos |
 | `src-tauri/src/captions.rs` | Diseño y movimiento de los subtítulos (repetido en `ui/src/captions.ts`) |
 | `src-tauri/src/join.rs` | Une varios videos en uno |

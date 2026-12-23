@@ -4,12 +4,14 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { message, open as pickFile, save as pickTarget } from '@tauri-apps/plugin-dialog';
 import {
-  CircleAlert, CircleCheck, FolderOpen, House, Redo2, Settings2, Share, Undo2, WandSparkles, X,
+  ChevronRight, CircleAlert, CircleCheck, FolderOpen, House, Redo2, Settings2, Undo2, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Model, type Montage, type Project, type Recent, type Section, type Settings, type Word } from './api';
-import { Inspector } from './components/Inspector';
+import { api, CANCELLED, clock, fileUrl, type AppInfo, type Exported, type Hearing, type Montage, type Project, type Recent, type Section, type Settings, type Word } from './api';
+import { Cuts } from './components/Cuts';
+import { Finish } from './components/Finish';
 import { fileName, Join } from './components/Join';
+import { Looks } from './components/Looks';
 import { Preview } from './components/Preview';
 import { isRemoved, Script, type ScriptWord } from './components/Script';
 import { SectionBar } from './components/SectionBar';
@@ -25,6 +27,10 @@ type Theme = 'system' | 'light' | 'dark';
 interface Work { step: string; progress: number; stopping?: boolean }
 interface Notice { kind: 'error' | 'done'; text: string; path?: string; video?: boolean; update?: boolean }
 
+const STEPS = [['cuts', 'Cortes'], ['style', 'Estilo'], ['export', 'Exportar']] as const;
+type Step = (typeof STEPS)[number][0];
+/** Desde este ancho, los ajustes tienen su propia columna. */
+const WIDE = 1140;
 const EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi'];
 const MOST = 100;
 const player = new Player();
@@ -67,10 +73,16 @@ export function App() {
   const [montage, setMontage] = useState<Montage | null>(null);
   const [work, setWork] = useState<Work | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [language, setLanguage] = useState(() => localStorage.getItem('language') ?? 'es');
-  const [model, setModel] = useState<Model>(() => (localStorage.getItem('model') === 'fast' ? 'fast' : 'precise'));
-  const modelRef = useRef(model);
-  modelRef.current = model;
+  const [hearing, setHearing] = useState<Hearing>(() => ({
+    language: localStorage.getItem('language') ?? 'es', model: localStorage.getItem('model') === 'fast' ? 'fast' : 'precise', names: localStorage.getItem('names') ?? '',
+  }));
+  const hearingRef = useRef(hearing);
+  hearingRef.current = hearing;
+  const hear = useCallback((patch: Partial<Hearing>) => {
+    setHearing((h) => ({ ...h, ...patch }));
+    for (const [key, value] of Object.entries(patch)) localStorage.setItem(key, value);
+  }, []);
+  const [step, setStep] = useState<Step>('cuts');
   const [finding, setFinding] = useState(false);
   /** Lo elegido, en la línea de tiempo o en el guion: elegir en un sitio suelta el otro. */
   const [span, setSpan] = useState<Span | null>(null);
@@ -83,7 +95,9 @@ export function App() {
   queueRef.current = queue;
   const [dragging, setDragging] = useState(false);
   const { doc, canUndo, canRedo, reset, change, undo, redo } = useHistory();
-  const side = usePanelSize('side', 360, 260, () => innerWidth - 420);
+  const wide = innerWidth >= WIDE;
+  const column = usePanelSize('ajustes', 340, 300, () => 520);
+  const side = usePanelSize('side', 360, 260, () => innerWidth - (wide ? column.size + 330 : 420));
   const bottom = usePanelSize('bottom-2', 190, 140, () => innerHeight * 0.4);
   const settingsHeight = usePanelSize('settings', 330, 140, () => innerHeight - 380);
   const [, resized] = useState(0);
@@ -102,7 +116,7 @@ export function App() {
   }, [fail]);
 
   const downloadModel = useCallback(() => run('Descargando el modelo de voz', async () => {
-    await api.downloadModel(modelRef.current);
+    await api.downloadModel(hearingRef.current.model);
     setInfo(await api.info());
     return true;
   }), [run]);
@@ -111,7 +125,8 @@ export function App() {
     player.montage = EMPTY;
     setMontage(null);
     setProject(p);
-    reset({ words: p.words, settings: p.settings, edits: p.edits });
+    reset({ words: p.words, settings: p.settings, edits: p.edits, keep: p.keep });
+    setStep('cuts');
     select(null);
     setFinding(false);
   }, [reset, select]);
@@ -121,8 +136,8 @@ export function App() {
   const infoRef = useRef(info);
   infoRef.current = info;
   const create = useCallback(async (paths: string[]) => {
-    if (!infoRef.current?.models.find((m) => m.id === modelRef.current)?.ready && !(await downloadModel())) return;
-    const p = await run('Leyendo el video', () => api.create(paths, localStorage.getItem('language') ?? 'es', modelRef.current));
+    if (!infoRef.current?.models.find((m) => m.id === hearingRef.current.model)?.ready && !(await downloadModel())) return;
+    const p = await run('Leyendo el video', () => api.create(paths, hearingRef.current));
     if (p) { setQueue(null); show(p); }
   }, [run, show, downloadModel]);
 
@@ -255,8 +270,8 @@ export function App() {
   // Si se elige otra cosa a mitad del trabajo, el que está en marcha ya no sirve.
   useEffect(() => { if (work && cleaning.current !== null && cleaning.current !== voiceKey) void api.cancel(); }, [work, voiceKey]);
 
-  const sound = info?.sounds.find((s) => s.id === doc?.settings.sfx);
-  player.sound = sound && doc ? { url: fileUrl(sound.path), volume: doc.settings.sfxVolume } : null;
+  useEffect(() => { player.sounds = new Map(info?.sounds.map((s) => [s.id, fileUrl(s.path)])); }, [info]);
+  player.volume = doc?.settings.sfxVolume ?? 1;
   const font = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.font) ?? info?.fonts[0], [info, doc]);
 
   const highlightFont = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.highlightFont), [info, doc]);
@@ -318,15 +333,32 @@ export function App() {
     select(null);
   };
 
+  const moveCaption = useCallback((patch: Partial<Settings['style']>, key: string) => {
+    change((d) => ({ ...d, settings: { ...d.settings, style: { ...d.settings.style, ...patch } } }), key);
+  }, [change]);
   const editWords = useCallback((edit: (w: Word[]) => Word[]) => change((d) => ({ ...d, words: edit(d.words) })), [change]);
   const autoHighlight = async () => {
     if (doc) { const words = await api.autoHighlight(doc.words); editWords(() => words); }
   };
 
-  const fillers = useMemo(() => doc?.words.filter((w) => w.cut === 'filler').length ?? 0, [doc?.words]);
+  const changeSettings = useCallback((settings: Settings, key: string) => change((d) => ({ ...d, settings }), key), [change]);
+  const recover = (why: Word['cut']) => editWords((words) => words.map((w) => (w.cut === why ? { ...w, cut: null } : w)));
+  const toggleRepeats = async () => {
+    if (!doc) return;
+    if (doc.words.some((w) => w.cut === 'repeat')) return recover('repeat');
+    try { const words = await api.markRepeats(doc.words); editWords(() => words); } catch (e) { fail(e); }
+  };
+  const transcribeAgain = async () => {
+    if (!project || (!info?.models.find((m) => m.id === hearing.model)?.ready && !(await downloadModel()))) return;
+    const words = await run('Escuchando el audio', () => api.transcribeAgain(hearing));
+    if (!words) return;
+    select(null);
+    editWords(() => words);
+    setNotice({ kind: 'done', text: 'El guion es nuevo. Si prefieres el de antes, pulsa Deshacer.' });
+  };
   const toggleFillers = async () => {
     if (!doc) return;
-    if (fillers) return editWords((words) => words.map((w) => (w.cut === 'filler' ? { ...w, cut: null } : w)));
+    if (doc.words.some((w) => w.cut === 'filler')) return recover('filler');
     try {
       const words = await api.markFillers(doc.words);
       if (words.some((w) => w.cut === 'filler')) editWords(() => words);
@@ -336,29 +368,31 @@ export function App() {
 
   // Exportar
   const finish = (r: Exported | undefined, done: string) => { if (r) setNotice({ kind: 'done', text: done.replace('%', r.name), path: r.path }); };
+  /** Nombre que se propone, junto a los videos originales: uno unido vive en los datos de Cortex. */
+  const near = (extension: string) => {
+    const folder = project!.folder ?? project!.source.slice(0, -fileName(project!.source).length - 1);
+    return `${folder}\\${project!.name} (editado).${extension}`;
+  };
+  const exportSrt = async () => {
+    if (!project || !doc) return;
+    const target = await pickTarget({ title: 'Guardar los subtítulos', defaultPath: near('srt'), filters: [{ name: 'Subtítulos SRT', extensions: ['srt'] }] });
+    if (target) finish(await api.exportSrt(doc, target).catch((e) => { fail(e); return undefined; }), '%: subtítulos guardados.');
+  };
+  const rename = async (name: string) => {
+    try { const clean = await api.rename(name); setProject((p) => p && { ...p, name: clean }); } catch (e) { fail(e); }
+  };
   const exportMp4 = async () => {
     if (!project || !doc) return;
-    // Un video unido vive en los datos de Cortex: el resultado se propone junto a los originales.
-    const near = project.folder ? `${project.folder}\\${fileName(project.source)}` : project.source;
-    const target = await pickTarget({
-      title: 'Exportar MP4', defaultPath: near.replace(/\.[^.\\/]+$/, ' (editado).mp4'), filters: [{ name: 'Video MP4', extensions: ['mp4'] }],
-    });
+    const target = await pickTarget({ title: 'Exportar MP4', defaultPath: near('mp4'), filters: [{ name: 'Video MP4', extensions: ['mp4'] }] });
     if (target) finish(await run('Exportando el MP4', () => api.exportMp4(doc, target)), '%: video exportado.');
   };
   const exportCapcut = async () => {
-    if (doc) finish(await run('Creando el proyecto de CapCut', () => api.exportCapcut(doc)), '«%» ya está en los proyectos de CapCut. Si CapCut estaba abierto, reinícialo para verlo.');
+    if (!doc || !montage) return;
+    const { clips, captions, duration } = montage;
+    finish(await run('Creando el proyecto de CapCut', () => api.exportCapcut(doc)),
+      `«%» ya está en los proyectos de CapCut: ${clock(duration)}, ${clips.length} clips y ${captions.length} subtítulos editables. Si CapCut estaba abierto, reinícialo para verlo.`);
   };
   const canExport = Boolean(project && montage?.clips.length && !work);
-  const exportMenu = async () => {
-    if (!canExport) return;
-    const menu = await Menu.new({
-      items: [
-        await MenuItem.new({ text: 'Video MP4…', action: () => void exportMp4() }),
-        await MenuItem.new({ text: 'Proyecto editable de CapCut', action: () => void exportCapcut() }),
-      ],
-    });
-    await menu.popup();
-  };
   const optionsMenu = async () => {
     const choice = (id: Theme, label: string) => CheckMenuItem.new({ text: label, checked: theme === id, action: () => setTheme(id) });
     const menu = await Menu.new({
@@ -393,7 +427,7 @@ export function App() {
       const key = e.key.toLowerCase();
       if (key === 'o') return run(() => void pick());
       if (!project || queue || typing) return;
-      if (key === 'e') return run(() => void exportMenu());
+      if (key === 'e') return run(() => setStep('export'));
       if (key === 'f') return run(() => setFinding(true));
       if (key === 'y' || (key === 'z' && e.shiftKey)) return run(redoAll);
       if (key === 'z') return run(undoAll);
@@ -401,7 +435,7 @@ export function App() {
     }
     if (e.key === 'Escape') { setNotice(null); return; }
     if (!project || queue || typing || e.altKey) return;
-    if (e.key === ' ' && (byMouse.current || !target.matches('button, select, input'))) return run(player.toggle);
+    if (e.key === ' ' && (byMouse.current || !target.matches('button, select, input, summary'))) return run(player.toggle);
   };
   useEffect(() => {
     const down = (e: KeyboardEvent) => keys.current(e);
@@ -426,11 +460,12 @@ export function App() {
           <span className="gap" />
           <button className="icon" onClick={undoAll} disabled={!canUndo} aria-label="Deshacer" title="Deshacer (Ctrl+Z)"><Undo2 /></button>
           <button className="icon" onClick={redoAll} disabled={!canRedo} aria-label="Rehacer" title="Rehacer (Ctrl+Y)"><Redo2 /></button>
-          <span className="gap" />
-          <button onClick={() => void autoHighlight()} disabled={!doc.words.length} title="Vuelve a elegir las palabras destacadas"><WandSparkles /><span className="wide-only">Destacar solo</span></button>
+          <span className="fill" />
+          <div className="steps" role="tablist" aria-label="Pasos">
+            {STEPS.map(([id, label], i) => <button key={id} role="tab" aria-selected={step === id} onClick={() => setStep(id)}><b>{i + 1}</b> {label}</button>)}
+          </div>
           <span className="fill" />
           <button className="icon" onClick={() => void optionsMenu()} aria-label="Opciones" title="Opciones"><Settings2 /></button>
-          <button className="primary" onClick={() => void exportMenu()} disabled={!canExport} title="Exportar (Ctrl+E)"><Share />Exportar</button>
         </header>
       )}
 
@@ -448,26 +483,49 @@ export function App() {
       ) : !editor ? (
         <>
           <Start
-            info={info} recents={recents} language={language} model={model} dragging={dragging}
-            onLanguage={(l) => { setLanguage(l); localStorage.setItem('language', l); }}
-            onSelectModel={(m) => { setModel(m); localStorage.setItem('model', m); }}
+            info={info} recents={recents} hearing={hearing} dragging={dragging} onHearing={hear}
             onPick={() => void pick()} onOpen={(id) => { setNotice(null); api.open(id).then(show, fail); }} onChanged={refresh} onModel={() => void downloadModel()}
           />
           <button className="icon corner" onClick={() => void optionsMenu()} aria-label="Opciones" title="Opciones"><Settings2 /></button>
         </>
       ) : (
         <>
-          <div className="desk">
+          <div className={`desk ${wide ? 'wide-desk' : ''}`}>
             <Script words={scriptWords} player={player} finding={finding} range={range} onRange={selectWords} onEdit={editWords} onRemove={removeWords} onCloseFind={() => setFinding(false)} />
-            <Splitter panel={side} axis="x" label="Ancho del guion" />
-            <div className="side" style={{ width: side.size }}>
+            <Splitter panel={wide ? column : side} axis="x" label="Ancho del guion" />
+            <div className="side" style={{ width: wide ? side.size + column.size + 5 : side.size }}>
               {montage ? (
-                <Preview key={project.id} project={project} file={shownFile} settings={doc.settings} montage={montage} font={font} highlightFont={highlightFont} player={player} onError={videoFailed} />
+                <Preview key={project.id} project={project} file={shownFile} settings={doc.settings} montage={montage} font={font} highlightFont={highlightFont} player={player} onError={videoFailed} onStyle={moveCaption} />
               ) : <section className="preview" />}
-              <Splitter panel={settingsHeight} axis="y" label="Alto de los ajustes" />
-              <div className="settings" style={{ height: settingsHeight.size }}>
-                <Inspector info={info} hasAudio={project.media.hasAudio} fillers={fillers} onFillers={() => void toggleFillers()} settings={doc.settings} onTrySound={player.playSound} onChange={(settings: Settings, key) => change((d) => ({ ...d, settings }), key)} />
-              </div>
+              {wide ? <Splitter panel={side} axis="x" label="Ancho del video" /> : <Splitter panel={settingsHeight} axis="y" label="Alto de los ajustes" />}
+              <aside className="settings" aria-label="Ajustes" style={wide ? { width: column.size } : { height: settingsHeight.size }}>
+                <div className="inspector" key={step}>
+                  {step === 'cuts' && montage && (
+                    <Cuts
+                      project={project} doc={doc} montage={montage} player={player} busy={working} hearing={hearing} onHearing={hear} onTranscribe={() => void transcribeAgain()}
+                      onSettings={changeSettings} onWords={editWords} onKeep={(keep) => change((d) => ({ ...d, keep }))}
+                      onRepeats={() => void toggleRepeats()} onFillers={() => void toggleFillers()}
+                    />
+                  )}
+                  {step === 'style' && (
+                    <Looks
+                      info={info} settings={doc.settings} words={doc.words} onSettings={changeSettings} onHighlight={() => void autoHighlight()}
+                      onClear={() => editWords((words) => words.map((w) => (w.highlight ? { ...w, highlight: false } : w)))}
+                    />
+                  )}
+                  {step === 'export' && (
+                    <Finish
+                      info={info} settings={doc.settings} name={project.name} ready={canExport} onSettings={changeSettings} onTry={player.playSound} onRename={(name) => void rename(name)}
+                      onCapcut={() => void exportCapcut()} onMp4={() => void exportMp4()} onSrt={() => void exportSrt()}
+                    />
+                  )}
+                </div>
+                {step !== 'export' && (
+                  <div className="next">
+                    <button className="primary" onClick={() => setStep(step === 'cuts' ? 'style' : 'export')}>Siguiente: {step === 'cuts' ? 'Estilo' : 'Exportar'}<ChevronRight /></button>
+                  </div>
+                )}
+              </aside>
             </div>
           </div>
           <Splitter panel={bottom} axis="y" label="Alto de la línea de tiempo" />

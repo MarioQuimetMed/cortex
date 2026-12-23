@@ -1,5 +1,5 @@
 //! Cortes, subtítulos y destacados. Es la única implementación: la interfaz la consulta en cada cambio.
-use crate::{captions, model::*};
+use crate::{captions, model::*, sfx};
 
 struct PaceRule {
     min_silence: f64,
@@ -7,14 +7,15 @@ struct PaceRule {
     after: f64,
 }
 
-fn rule(pace: Pace) -> Option<PaceRule> {
-    let (min_silence, before, after) = match pace {
+fn rule(settings: &Settings) -> Option<PaceRule> {
+    let (min_silence, before, after) = match settings.pace {
         Pace::Off => return None,
         Pace::Soft => (0.7, 0.16, 0.24),
         Pace::Normal => (0.4, 0.1, 0.15),
         Pace::Aggressive => (0.22, 0.05, 0.08),
     };
-    Some(PaceRule { min_silence, before, after })
+    let (before, after) = settings.breath.map_or((before, after), |b| (b.clamp(0.0, 1.0), b.clamp(0.0, 1.0) * 1.5));
+    Some(PaceRule { min_silence: settings.silence.map_or(min_silence, |s| s.clamp(0.1, 5.0)), before, after })
 }
 
 /// Punto de corte entre dos palabras: el centro de la pausa más larga que haya entre ellas.
@@ -55,24 +56,40 @@ fn removed_spans(words: &[Word], speech: &[Interval], duration: f64) -> Vec<Inte
     spans
 }
 
-/// Lo que se conserva del original según las palabras y los silencios.
-fn kept(words: &[Word], speech: &[Interval], duration: f64, pace: Pace) -> Vec<Interval> {
-    let mut ranges: Vec<Interval> = vec![];
-    match rule(pace).filter(|_| !speech.is_empty()) {
-        None => ranges.push(Interval { start: 0.0, end: duration }),
-        Some(r) => {
-            for s in speech {
-                let start = (s.start - r.before).max(0.0);
-                let end = (s.end + r.after).min(duration);
-                match ranges.last_mut() {
-                    // last.end ya lleva el margen; se descuenta para medir el silencio real.
-                    Some(last) if s.start - (last.end - r.after) < r.min_silence || start <= last.end => last.end = end,
-                    _ => ranges.push(Interval { start, end }),
-                }
-            }
+/// Pausas que el ritmo elegido corta, también las del principio y el final. `keep` marca las que se dejan.
+fn silences(speech: &[Interval], duration: f64, settings: &Settings, keep: &[f64]) -> Vec<Silence> {
+    let Some(r) = rule(settings).filter(|_| !speech.is_empty()) else { return vec![] };
+    let mut found = vec![];
+    let mut add = |start: f64, end: f64| {
+        if end > start {
+            found.push(Silence { start, end, kept: keep.iter().any(|k| *k >= start && *k <= end) });
         }
+    };
+    let mut last: Option<f64> = None;
+    for s in speech {
+        let start = (s.start - r.before).max(0.0);
+        match last {
+            None => add(0.0, start),
+            Some(end) if s.start - end >= r.min_silence => add(end + r.after, start),
+            _ => {}
+        }
+        last = Some(s.end);
     }
-    for cut in removed_spans(words, speech, duration) {
+    add((last.unwrap_or(0.0) + r.after).min(duration), duration);
+    found
+}
+
+/// Lo que se conserva del original según las palabras y los silencios.
+fn kept(silences: &[Silence], removed: &[Interval], duration: f64) -> Vec<Interval> {
+    let mut ranges = vec![];
+    let mut from = 0.0;
+    for s in silences.iter().filter(|s| !s.kept) {
+        ranges.push(Interval { start: from, end: s.start });
+        from = s.end;
+    }
+    ranges.push(Interval { start: from, end: duration });
+    ranges.retain(|r| r.end > r.start);
+    for cut in removed {
         ranges = ranges
             .into_iter()
             .flat_map(|r| {
@@ -119,22 +136,33 @@ fn arrange(ranges: &[Interval], sections: &[Section], duration: f64, fps: f64) -
 }
 
 pub fn build_clips(words: &[Word], speech: &[Interval], duration: f64, fps: f64, pace: Pace) -> Vec<Clip> {
-    arrange(&kept(words, speech, duration, pace), &sections(&[], duration), duration, fps)
+    let silences = silences(speech, duration, &Settings { pace, ..Default::default() }, &[]);
+    arrange(&kept(&silences, &removed_spans(words, speech, duration), duration), &sections(&[], duration), duration, fps)
 }
 
 /// Ajusta cada clip al cuadro final y devuelve su tamaño: se pone de lado solo si todo lo que se ve está girado.
 /// Con un reparto a medias, quitar un trozo cambiaría el formato del video sin haberlo pedido.
-fn frame(clips: &mut [Clip], sections: &[Section], media: &Media) -> [u32; 2] {
+/// Si se pide otra forma, la imagen la llena entera.
+fn frame(clips: &mut [Clip], sections: &[Section], media: &Media, format: Format) -> [u32; 2] {
     let (w, h) = (media.width & !1, media.height & !1);
     let sideways = |turn: u16| turn % 180 == 90;
-    let canvas = if !clips.is_empty() && clips.iter().all(|c| sideways(c.turn)) { [h, w] } else { [w, h] };
+    let short = w.min(h);
+    let long = (short as f64 * 8.0 / 9.0).round() as u32 * 2;
+    let canvas = match format {
+        Format::Vertical => [short, long],
+        Format::Square => [short, short],
+        Format::Wide => [long, short],
+        Format::Auto if !clips.is_empty() && clips.iter().all(|c| sideways(c.turn)) => [h, w],
+        Format::Auto => [w, h],
+    };
     for c in clips {
         let s = &sections[c.section];
         let (mut across, mut down) = (w as f64 * s.area[0].clamp(0.05, 1.0), h as f64 * s.area[1].clamp(0.05, 1.0));
         if sideways(c.turn) {
             std::mem::swap(&mut across, &mut down);
         }
-        let fit = (canvas[0] as f64 / across).min(canvas[1] as f64 / down);
+        let (x, y) = (canvas[0] as f64 / across, canvas[1] as f64 / down);
+        let fit = if format == Format::Auto { x.min(y) } else { x.max(y) };
         c.scale = fit * s.zoom.clamp(0.2, 8.0);
     }
     canvas
@@ -217,30 +245,48 @@ fn follows(before: (usize, &Word), next: (usize, &Word), sections: &[Section]) -
     together && before.1.phrase == next.1.phrase && !ends_sentence(&before.1.text)
 }
 
-/// Momentos del montaje en los que aparece una palabra destacada.
-pub fn highlight_times(captions: &[Caption]) -> Vec<f64> {
-    let mut times: Vec<f64> = vec![];
-    for w in captions.iter().flat_map(|c| &c.words).filter(|w| w.highlight) {
-        if times.last().is_none_or(|t| w.start - t >= 0.2) {
-            times.push(w.start);
+/// Efectos de sonido al aparecer lo destacado y, si se pide, cada subtítulo. Los elegidos se van turnando.
+pub fn effects(captions: &[Caption], settings: &Settings) -> Vec<Effect> {
+    let sounds: Vec<&str> = settings.sounds.iter().filter_map(|id| sfx::find(id)).map(|s| s.id).collect();
+    if sounds.is_empty() {
+        return vec![];
+    }
+    let mut times: Vec<(f64, bool)> = vec![];
+    for (first, w) in captions.iter().flat_map(|c| c.words.iter().enumerate().map(|(i, w)| (i == 0, w))) {
+        if !(w.highlight || first && settings.sfx_on == Moments::All) {
+            continue;
+        }
+        match times.last_mut() {
+            // Demasiado juntos se pisan: manda el de la palabra destacada.
+            Some(last) if w.start - last.0 < if w.highlight && last.1 { 0.2 } else { 0.35 } => {
+                if w.highlight && !last.1 {
+                    *last = (w.start, true);
+                }
+            }
+            _ => times.push((w.start, w.highlight)),
         }
     }
-    times
+    times.into_iter().zip(sounds.iter().cycle()).map(|((at, _), id)| Effect { at, id: id.to_string() }).collect()
 }
 
-pub fn build_montage(words: &[Word], speech: &[Interval], media: &Media, settings: &Settings, edits: &[Section]) -> Montage {
+pub fn build_montage(words: &[Word], speech: &[Interval], media: &Media, settings: &Settings, edits: &[Section], keep: &[f64]) -> Montage {
     let sections = sections(edits, media.duration);
-    let mut clips = arrange(&kept(words, speech, media.duration, settings.pace), &sections, media.duration, media.fps);
-    let canvas = frame(&mut clips, &sections, media);
+    let removed = removed_spans(words, speech, media.duration);
+    let mut silences = silences(speech, media.duration, settings, keep);
+    let mut clips = arrange(&kept(&silences, &removed, media.duration), &sections, media.duration, media.fps);
+    // Las que caen dentro de una frase quitada se van con ella: no hay nada que decidir.
+    silences.retain(|s| !removed.iter().any(|r| r.start <= s.start && r.end >= s.end));
+    let canvas = frame(&mut clips, &sections, media, settings.format);
     let mut captions = build_captions(words, &clips, &sections, &settings.style);
     captions::place(&mut captions, canvas, &settings.style);
-    let sounds = if settings.sfx == "none" { vec![] } else { highlight_times(&captions) };
+    let sounds = effects(&captions, settings);
     Montage {
         canvas,
         duration: total_duration(&clips),
         captions: if settings.subtitles { captions } else { vec![] },
         clips,
         sounds,
+        silences,
     }
 }
 

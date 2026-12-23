@@ -46,6 +46,26 @@ pub enum Denoise {
     Strong,
 }
 
+/// Forma del resultado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// La del video.
+    Auto,
+    Vertical,
+    Square,
+    Wide,
+}
+
+/// Cuándo suena un efecto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Moments {
+    Highlights,
+    /// También cuando aparece cada subtítulo.
+    All,
+}
+
 /// Cómo entra o sale cada subtítulo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -116,6 +136,21 @@ fn animation<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Anim
         Saved::Old(true) => Animation::Pop,
         Saved::Old(false) => Animation::None,
         Saved::New(a) => a,
+    })
+}
+
+/// Antes solo se podía elegir un sonido, o `none`.
+fn sounds<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Old(String),
+        New(Vec<String>),
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Old(id) if id == "none" => vec![],
+        Saved::Old(id) => vec![id],
+        Saved::New(ids) => ids,
     })
 }
 
@@ -198,19 +233,38 @@ impl Default for Style {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub pace: Pace,
+    /// Segundos desde los que se corta una pausa; `None` para usar los del ritmo.
+    pub silence: Option<f64>,
+    /// Segundos que se dejan antes de cada frase; `None` para usar los del ritmo.
+    pub breath: Option<f64>,
     pub denoise: Denoise,
     /// Volumen parejo entre frases y al nivel de las redes.
     pub level: bool,
     pub subtitles: bool,
-    /// Identificador del sonido o `none`.
-    pub sfx: String,
+    /// Sonidos que se van turnando; vacío para no usar ninguno.
+    #[serde(alias = "sfx", deserialize_with = "sounds")]
+    pub sounds: Vec<String>,
+    pub sfx_on: Moments,
     pub sfx_volume: f64,
+    pub format: Format,
     pub style: Style,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { pace: Pace::Normal, denoise: Denoise::Off, level: false, subtitles: true, sfx: "pop".into(), sfx_volume: 0.6, style: Style::default() }
+        Self {
+            pace: Pace::Normal,
+            silence: None,
+            breath: None,
+            denoise: Denoise::Off,
+            level: false,
+            subtitles: true,
+            sounds: ["pop", "bubble", "click"].map(String::from).into(),
+            sfx_on: Moments::Highlights,
+            sfx_volume: 0.6,
+            format: Format::Auto,
+            style: Style::default(),
+        }
     }
 }
 
@@ -286,6 +340,21 @@ pub struct Caption {
     pub y: f64,
 }
 
+/// Pausa que se corta, ya sin los márgenes que se dejan a la voz. En tiempo del original.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Silence {
+    pub start: f64,
+    pub end: f64,
+    /// La persona pidió dejarla.
+    pub kept: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Effect {
+    pub at: f64,
+    pub id: String,
+}
+
 /// Todo lo que se deduce de las palabras y los ajustes.
 #[derive(Clone, Debug, Serialize)]
 pub struct Montage {
@@ -293,8 +362,20 @@ pub struct Montage {
     pub canvas: [u32; 2],
     pub clips: Vec<Clip>,
     pub captions: Vec<Caption>,
-    pub sounds: Vec<f64>,
+    pub sounds: Vec<Effect>,
+    pub silences: Vec<Silence>,
     pub duration: f64,
+}
+
+/// Todo lo que se edita y se puede deshacer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Doc {
+    pub words: Vec<Word>,
+    pub settings: Settings,
+    pub edits: Vec<Section>,
+    /// Un instante del original dentro de cada silencio que no se corta.
+    #[serde(default)]
+    pub keep: Vec<f64>,
 }
 
 fn spanish() -> String {
@@ -316,6 +397,9 @@ pub struct Project {
     /// Idioma hablado: «es», «en» o «pt».
     #[serde(default = "spanish")]
     pub language: String,
+    /// Nombres y marcas que se dicen, separados por comas.
+    #[serde(default)]
+    pub names: String,
     pub speech: Vec<Interval>,
     pub words: Vec<Word>,
     pub peaks: Vec<f32>,
@@ -323,4 +407,6 @@ pub struct Project {
     /// Secciones cortadas, movidas o giradas; vacío si no se ha tocado nada.
     #[serde(default)]
     pub edits: Vec<Section>,
+    #[serde(default)]
+    pub keep: Vec<f64>,
 }

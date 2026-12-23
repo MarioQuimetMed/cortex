@@ -1,6 +1,6 @@
 //! Exporta un MP4 terminado: cortes, subtítulos y efectos de sonido.
 use crate::{capcut::rgb, captions, ffmpeg, gpu, model::*, sfx, voice};
-use std::{fs, path::{Path, PathBuf}, sync::atomic::AtomicBool};
+use std::{collections::HashMap, fs, path::{Path, PathBuf}, sync::atomic::AtomicBool};
 
 fn color(hex: &str) -> String {
     let [r, g, b] = rgb(hex);
@@ -95,8 +95,18 @@ pub fn subtitles(montage: &Montage, style: &Style) -> String {
     ass
 }
 
+/// Los mismos subtítulos en un archivo aparte, para subirlo a YouTube o a otro editor.
+pub fn srt(captions: &[Caption]) -> String {
+    let time = |t: f64| {
+        let ms = (t * 1000.0).round() as i64;
+        format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+    };
+    let text = |c: &Caption| c.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    captions.iter().enumerate().map(|(i, c)| format!("{}\r\n{} --> {}\r\n{}\r\n\r\n", i + 1, time(c.start), time(c.end), text(c))).collect()
+}
+
 /// Monta el audio muestra a muestra, para que no se desfase de la imagen en cada corte.
-pub fn mix_audio(source: &[f32], montage: &Montage, effect: &[f32], volume: f64) -> Vec<f32> {
+pub fn mix_audio(source: &[f32], montage: &Montage, volume: f64) -> Vec<f32> {
     let rate = sfx::RATE as f64;
     let at = |t: f64| (t * rate).round() as usize;
     let fade = at(0.004);
@@ -121,9 +131,11 @@ pub fn mix_audio(source: &[f32], montage: &Montage, effect: &[f32], volume: f64)
             out[o + 1] = source[s + 1] * gain;
         }
     }
-    for (n, t) in montage.sounds.iter().enumerate() {
-        let start = at(*t);
-        let end = montage.sounds.get(n + 1).map_or(total, |t| at(*t)).min(total);
+    let mut made: HashMap<&str, Vec<f32>> = HashMap::new();
+    for (n, sound) in montage.sounds.iter().enumerate() {
+        let start = at(sound.at);
+        let end = montage.sounds.get(n + 1).map_or(total, |s| at(s.at)).min(total);
+        let effect = made.entry(&sound.id).or_insert_with(|| sfx::find(&sound.id).map(sfx::samples).unwrap_or_default());
         for (i, s) in effect.iter().enumerate().take_while(|(i, _)| start + i < end) {
             let v = s * volume as f32;
             out[(start + i) * 2] += v;
@@ -217,8 +229,7 @@ pub fn export(job: &Job, work: &Path, cancel: &AtomicBool, mut progress: impl Fn
     fs::write(work.join("subtitulos.ass"), subtitles(job.montage, &job.settings.style)).map_err(fail)?;
     if job.media.has_audio {
         let source = ffmpeg::extract_pcm(job.voice.unwrap_or(job.source), sfx::RATE, 2, "")?;
-        let effect = sfx::find(&job.settings.sfx).map(sfx::samples).unwrap_or_default();
-        let mut mix = mix_audio(&source, job.montage, &effect, job.settings.sfx_volume);
+        let mut mix = mix_audio(&source, job.montage, job.settings.sfx_volume);
         voice::limit(&mut mix, 0.98); // la voz y un efecto juntos pueden saturar
         sfx::write_wav(&work.join("audio.wav"), &mix, 2)?;
     }

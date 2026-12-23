@@ -1,6 +1,6 @@
 import type { Clip, Montage } from './api';
 
-export const EMPTY: Montage = { canvas: [16, 9], clips: [], captions: [], sounds: [], duration: 0 };
+export const EMPTY: Montage = { canvas: [16, 9], clips: [], captions: [], sounds: [], silences: [], duration: 0 };
 
 /** Milisegundos sin avanzar para darlo por colgado. */
 const STALLED = 4000;
@@ -16,11 +16,15 @@ export class Player {
   private current: Montage = EMPTY;
   /** Clip que suena o, si se está parado en un corte, el que sonaría después. */
   private index = 0;
-  sound: { url: string; volume: number } | null = null;
+  /** Archivo de cada efecto. */
+  sounds = new Map<string, string>();
+  volume = 1;
+  /** Trozo del original que se está escuchando suelto, aunque esté cortado. */
+  private alone: { end: number; back: number } | null = null;
   private listeners = new Set<() => void>();
   private last = 0;
   private frame = 0;
-  private effect: HTMLAudioElement | null = null;
+  private effect = new Audio();
   /** Lo que pidió la persona, aunque el video se haya detenido por un fallo. */
   private wanted = false;
   private moved = { time: 0, at: 0 };
@@ -35,6 +39,7 @@ export class Player {
     this.wanted = false;
     this.rescues = [];
     this.resume = null;
+    this.alone = null;
     clearTimeout(this.retry);
     this.locate();
     if (!video) return;
@@ -131,23 +136,43 @@ export class Player {
     void video.play().catch(() => {});
   }
 
+  /** Reproduce solo ese trozo del original y vuelve a donde estaba. */
+  listen = (start: number, end: number) => {
+    const { video } = this;
+    if (!video || video.error) return;
+    const back = this.alone?.back ?? video.currentTime;
+    this.seek(start);
+    this.alone = { end, back };
+    this.play(video);
+  };
+
   private advance() {
     const { video } = this;
     if (!video || video.seeking) return;
+    if (this.alone) {
+      if (video.currentTime >= this.alone.end) {
+        const { back } = this.alone;
+        this.pause(video);
+        this.seek(back);
+      } else this.notify();
+      return;
+    }
     if (this.clip && video.currentTime >= this.clip.source.end - 0.01) this.index++;
     const { clip } = this;
     if (!clip) this.pause(video);
     else if (video.currentTime < clip.source.start - 0.03 || video.currentTime > clip.source.end) video.currentTime = clip.source.start;
     const now = this.position;
-    if (now > this.last && now - this.last < 0.4 && this.montage.sounds.some((t) => t > this.last && t <= now)) this.playSound();
+    const sound = now > this.last && now - this.last < 0.4 && this.montage.sounds.find((s) => s.at > this.last && s.at <= now);
+    if (sound) this.playSound(sound.id);
     this.last = now;
     this.notify();
   }
 
-  playSound = () => {
-    if (!this.sound) return;
-    if (this.effect?.src !== this.sound.url) this.effect = new Audio(this.sound.url);
-    this.effect.volume = this.sound.volume;
+  playSound = (id: string) => {
+    const url = this.sounds.get(id);
+    if (!url) return;
+    if (this.effect.src !== url) this.effect.src = url;
+    this.effect.volume = this.volume;
     this.effect.currentTime = 0;
     void this.effect.play().catch(() => {});
   };
@@ -156,6 +181,7 @@ export class Player {
 
   private pause(video: HTMLVideoElement) {
     this.wanted = false;
+    this.alone = null;
     video.pause();
   }
 
@@ -178,8 +204,15 @@ export class Player {
     this.play(video);
   };
 
+  /** Va a un instante del montaje. */
+  show = (position: number) => {
+    const clip = this.current.clips.findLast((c) => position >= c.at) ?? this.current.clips[0];
+    if (clip) this.seek(Math.min(clip.source.end - 0.02, clip.source.start + position - clip.at));
+  };
+
   seek = (time: number) => {
     if (!this.video) return;
+    this.alone = null;
     if (this.resume !== null) this.resume = Math.max(0, time);
     this.video.currentTime = Math.max(0, time);
     this.locate();

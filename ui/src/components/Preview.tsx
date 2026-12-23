@@ -1,15 +1,18 @@
-import { Pause, Play } from 'lucide-react';
+import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { clock, fileUrl, type Font, type Montage, type Project, type Settings } from '../api';
+import { clock, fileUrl, type Font, type Montage, type Project, type Settings, type Style } from '../api';
 import { lit, pose } from '../captions';
 import type { Player } from '../player';
 
 interface Props {
   project: Project; file: string; settings: Settings; montage: Montage; font?: Font; highlightFont?: Font; player: Player; onError: (m: string | null) => void;
+  onStyle: (patch: Partial<Style>, key: string) => void;
 }
+/** Tan cerca del centro, el subtítulo se queda en él. */
+const CENTER = 0.05;
 type Shown = { index: number } | null;
 
-export function Preview({ project, file, settings, montage, font, highlightFont, player, onError }: Props) {
+export function Preview({ project, file, settings, montage, font, highlightFont, player, onError, onStyle }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const area = useRef<HTMLDivElement>(null);
   const words = useRef<HTMLDivElement>(null);
@@ -101,6 +104,30 @@ export function Preview({ project, file, settings, montage, font, highlightFont,
   }, [motion, player]);
 
   const caption = shown && montage.captions[shown.index];
+  const jump = (direction: -1 | 1) => {
+    const now = player.position;
+    const next = direction > 0 ? montage.captions.find((c) => c.start > now + 0.02) : montage.captions.findLast((c) => c.end < now) ?? montage.captions[0];
+    if (next) player.show(next.start + 0.01);
+  };
+
+  // El subtítulo se coloca arrastrándolo.
+  const held = useRef<{ x: number; y: number; left: number; up: number } | null>(null);
+  const hold = (e: React.PointerEvent) => {
+    if (e.button !== 0 || !caption) return;
+    e.stopPropagation();
+    player.stop();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    held.current = { x: e.clientX, y: e.clientY, left: (caption.x / width) * 2 - 1, up: 1 - (caption.y / height) * 2 };
+  };
+  const drag = (e: React.PointerEvent) => {
+    const h = held.current;
+    if (!h || !(e.buttons & 1)) return;
+    const [dx, dy] = [e.clientX - h.x, e.clientY - h.y];
+    if (Math.abs(dx) + Math.abs(dy) < 3) return;
+    const place = (v: number) => Math.round(Math.max(-0.9, Math.min(0.9, v)) * 100) / 100;
+    const across = place(h.left + (dx / box.width) * 2);
+    onStyle({ positionX: Math.abs(across) < CENTER ? 0 : across, positionY: place(h.up - (dy / box.height) * 2) }, 'position');
+  };
   return (
     <section className="preview" aria-label="Vista previa">
       <div className="area" ref={area}>
@@ -113,7 +140,10 @@ export function Preview({ project, file, settings, montage, font, highlightFont,
             onError={() => { if (!player.recover()) onError('El video no se puede reproducir ahora. Pulsa Reproducir para reintentarlo; exportar sigue funcionando.'); }}
           />
           {caption && (
-            <div ref={words} className="caption" key={shown.index}>
+            <div
+              ref={words} className="caption" key={shown.index} title="Arrástralo para cambiarlo de lugar"
+              onPointerDown={hold} onPointerMove={drag} onPointerUp={() => { held.current = null; }} onClick={(e) => e.stopPropagation()}
+            >
               {caption.words.map((w, i) => {
                 const face = w.highlight ? highlightFont ?? font : font;
                 const size = w.size * ratio;
@@ -133,6 +163,14 @@ export function Preview({ project, file, settings, montage, font, highlightFont,
           {paused ? <Play /> : <Pause />}
         </button>
         <span ref={time} className="digits" />
+        <span className="fill" />
+        {montage.captions.length > 0 && (
+          <>
+            <button className="icon" onClick={() => jump(-1)} aria-label="Subtítulo anterior" title="Subtítulo anterior"><SkipBack /></button>
+            <span className="digits soft">{shown ? shown.index + 1 : '–'} / {montage.captions.length}</span>
+            <button className="icon" onClick={() => jump(1)} aria-label="Subtítulo siguiente" title="Subtítulo siguiente"><SkipForward /></button>
+          </>
+        )}
       </div>
     </section>
   );

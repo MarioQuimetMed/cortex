@@ -9,16 +9,18 @@ el lápiz rojo tacha lo que se corta y el marcador amarillo señala lo que se de
 demás es una herramienta sobria que se aparta.
 
 Quién la usa: alguien que graba o edita videos cortos, varias veces por semana, sentado frente a una pantalla.
-Su recorrido: abrir, revisar lo que la app ya decidió, corregir y exportar.
+Su recorrido: abrir, revisar lo que la app ya decidió, darle estilo y exportar.
 
 ## Reglas
 
 1. **Rojo significa cortado y amarillo significa destacado**, en el guion y en la línea de tiempo. No se usan para nada más.
    Los errores llevan icono y texto, no un fondo rojo.
 2. El foco y los controles activos usan el color de énfasis de Windows.
-3. Guion, video, ajustes y línea de tiempo están siempre a la vista. No hay páginas ni pasos.
+3. Guion, video y línea de tiempo están siempre a la vista. Solo los ajustes cambian, en tres pasos que siguen el recorrido:
+   **1 Cortes**, **2 Estilo** y **3 Exportar**. Guían a quien empieza, pero no obligan: se puede saltar a cualquiera en todo momento.
 4. Todo cambio se ve al instante y se puede deshacer. Solo se pide confirmación para quitar un proyecto.
-5. Los controles nombran su acción. Los errores dicen qué pasó y qué hacer.
+5. Lo que la app decide sola se puede oír, ver y cambiar en el paso 1: cada silencio, cada toma repetida y cada muletilla.
+6. Los controles nombran su acción. Los errores dicen qué pasó y qué hacer.
 
 No se usan: tarjetas dentro de tarjetas, degradados, brillos, sombras decorativas, emojis como iconos, cursor de mano,
 transiciones entre pantallas ni ventanas emergentes dibujadas en HTML. La excepción son las acciones de lo elegido, que van a su lado.
@@ -49,6 +51,7 @@ Las cifras que cambian usan ancho fijo. El tamaño del guion es mayor a propósi
 ## Medidas
 
 Espaciado 4, 8, 12, 16 y 24. Radio 4 en controles y 0 en paneles, que van unidos por separadores de 5 px arrastrables.
+Desde 1140 px de ancho los ajustes tienen su propia columna entre el guion y el video; con menos, van debajo del video.
 Controles de 28 px de alto. Ventana mínima 860 × 560.
 
 ## Estados
@@ -83,7 +86,7 @@ Se ven aunque Windows tenga las animaciones desactivadas: así saldrán en el vi
 |---|---|
 | `Espacio` | Reproducir o pausar |
 | `Ctrl+O` | Abrir video |
-| `Ctrl+E` | Exportar |
+| `Ctrl+E` | Ir al paso de exportar |
 | `Ctrl+Z`, `Ctrl+Y` | Deshacer, rehacer |
 | Flechas | Moverse por el guion; con `Mayús`, ampliar la selección |
 | `Intro` | Corregir lo elegido en el guion |

@@ -1,5 +1,5 @@
 //! Escribe una carpeta de proyecto que CapCut Desktop puede abrir y editar.
-use crate::{captions, model::*, sfx::Sound};
+use crate::{captions, model::*, sfx::{self, Sound}};
 use serde_json::{json, Map, Value};
 use std::{
     fs,
@@ -88,7 +88,8 @@ pub struct Draft<'a> {
     pub video: &'a Path,
     /// Voz ya limpia: va en su propia pista y el sonido del video queda silenciado, no perdido.
     pub voice: Option<&'a Path>,
-    pub sound: Option<(&'a Path, &'a Sound)>,
+    /// Efectos que se usan, con el archivo de cada uno.
+    pub sounds: Vec<(PathBuf, &'static Sound)>,
 }
 
 /// Construye el JSON del proyecto. Todos los tiempos van en microsegundos.
@@ -220,18 +221,22 @@ pub fn build(draft: &Draft) -> Value {
     if !voice.is_empty() {
         tracks.push(track("audio", "Voz", voice));
     }
-    if let Some((path, sound)) = draft.sound.filter(|_| !montage.sounds.is_empty()) {
-        let sound_id = id();
-        let length = us(sound.seconds);
-        b.add("audios", audio_material(&sound_id, sound.label, path, length));
+    if !draft.sounds.is_empty() && !montage.sounds.is_empty() {
+        let mut materials = vec![];
+        for (path, sound) in &draft.sounds {
+            let (sound_id, length) = (id(), us(sound.seconds));
+            b.add("audios", audio_material(&sound_id, sound.label, path, length));
+            materials.push((sound.id, sound_id, length));
+        }
         let volume = settings.sfx_volume;
         let mut segments = vec![];
-        for (i, time) in montage.sounds.iter().enumerate() {
-            let start = us(*time);
-            let next = montage.sounds.get(i + 1).map_or(total, |t| us(*t));
-            let duration = length.min(next - start).min(total - start);
+        for (i, effect) in montage.sounds.iter().enumerate() {
+            let Some((_, sound_id, length)) = materials.iter().find(|m| m.0 == effect.id) else { continue };
+            let start = us(effect.at);
+            let next = montage.sounds.get(i + 1).map_or(total, |s| us(s.at));
+            let duration = (*length).min(next - start).min(total - start);
             if duration > 0 {
-                segments.push(b.segment(&sound_id, start, duration, 0, json!({
+                segments.push(b.segment(sound_id, start, duration, 0, json!({
                     "source_timerange": { "start": 0, "duration": duration }, "volume": volume,
                     "last_nonzero_volume": if volume > 0.0 { volume } else { 1.0 }, "clip": null, "hdr_settings": null,
                 })));
@@ -242,7 +247,8 @@ pub fn build(draft: &Draft) -> Value {
 
     let platform = json!({ "app_id": 359289, "app_source": "cc", "app_version": "6.7.0", "os": "windows" });
     json!({
-        "canvas_config": { "background": null, "height": height, "ratio": "original", "width": width },
+        "canvas_config": { "background": null, "height": height, "ratio": match settings.format {
+            Format::Auto => "original", Format::Vertical => "9:16", Format::Square => "1:1", Format::Wide => "16:9" }, "width": width },
         "color_space": 0,
         "config": {
             "adjust_max_index": 1, "attachment_info": [], "combination_max_index": 1, "export_range": null,
@@ -287,8 +293,8 @@ pub fn safe_name(name: &str) -> String {
     if clean.is_empty() { "Cortex".into() } else { clean.into() }
 }
 
-/// Crea la carpeta del proyecto. Incluye el video y el sonido para que siga abriendo aunque se mueva el original.
-pub fn write(root: &Path, draft: Draft, sound_samples: impl Fn(&Path) -> Result<()>) -> Result<PathBuf> {
+/// Crea la carpeta del proyecto. Incluye el video y los sonidos para que siga abriendo aunque se mueva el original.
+pub fn write(root: &Path, draft: Draft) -> Result<PathBuf> {
     let base = safe_name(draft.name);
     let mut name = base.clone();
     let mut n = 2;
@@ -307,12 +313,14 @@ pub fn write(root: &Path, draft: Draft, sound_samples: impl Fn(&Path) -> Result<
         if let Some(voice) = draft.voice {
             fs::copy(voice, &voice_path).map_err(fail)?;
         }
-        let sound_path = media.join("efecto.wav");
-        if draft.sound.is_some() {
-            sound_samples(&sound_path)?;
+        let mut sounds = vec![];
+        for sound in sfx::SOUNDS.iter().filter(|s| draft.montage.sounds.iter().any(|e| e.id == s.id)) {
+            let path = media.join(format!("efecto-{}.wav", sound.id));
+            sfx::write_wav(&path, &sfx::samples(sound), 1)?;
+            sounds.push((path, sound));
         }
         let content = build(&Draft {
-            name: &name, video: &video, voice: draft.voice.map(|_| voice_path.as_path()), sound: draft.sound.map(|(_, s)| (sound_path.as_path(), s)), ..draft
+            name: &name, video: &video, voice: draft.voice.map(|_| voice_path.as_path()), sounds, ..draft
         });
         fs::write(folder.join("draft_meta_info.json"), meta(&name, &folder, root, &content["duration"]).to_string()).map_err(fail)?;
         fs::write(folder.join("draft_content.json"), content.to_string()).map_err(fail)

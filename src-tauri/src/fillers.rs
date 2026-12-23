@@ -27,7 +27,8 @@ pub fn guide(language: &str) -> &'static str {
     match language {
         "en" => "So, um, today we're going to, uh, talk about, you know, a few things. I mean, um, it's important.",
         "pt" => "Bom, eh, hoje a gente vai, hum, falar de, tipo, várias coisas. Ou seja, eh, é importante.",
-        _ => "Bueno, eh, hoy vamos a, este, hablar de, mmm, varias cosas. O sea, eh, es importante.",
+        "es" => "Bueno, eh, hoy vamos a, este, hablar de, mmm, varias cosas. O sea, eh, es importante.",
+        _ => "",
     }
 }
 

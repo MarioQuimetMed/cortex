@@ -15,7 +15,7 @@ fn main() -> Result<()> {
     let model = whisper::Transcriber::load(whisper::Model::find(&std::env::var("MODELO").unwrap_or_default()))?;
     println!("modelo cargado en {:.1?}, dispositivo: {:?}", t.elapsed(), model.device);
     let t = Instant::now();
-    let raw = model.transcribe(&pcm, &found, &spans, "es", &go, |_| {})?;
+    let raw = model.transcribe(&pcm, &found, &spans, "es", &std::env::var("NOMBRES").unwrap_or_default(), &go, |_| {})?;
     println!("transcrito en {:.1?} para {:.1} s de video", t.elapsed(), probe.media.duration);
     let mut words = repeats::to_words(raw, &spans.iter().map(|s| s.start).collect::<Vec<_>>());
     fillers::mark_fillers(&mut words, "es");
@@ -24,7 +24,7 @@ fn main() -> Result<()> {
     for w in &words {
         print!("{}{:.2}-{:.2} {}  ", if w.cut.is_some() { "~" } else { "" }, w.start, w.end, w.text);
     }
-    let montage = timeline::build_montage(&words, &found, &probe.media, &Settings::default(), &[]);
+    let montage = timeline::build_montage(&words, &found, &probe.media, &Settings::default(), &[], &[]);
     println!("\nclips: {:?}", montage.clips.iter().map(|c| format!("{:.2}-{:.2}", c.source.start, c.source.end)).collect::<Vec<_>>());
     println!("montaje: {:.2} s", montage.duration);
     if let Some(output) = args.get(2) {

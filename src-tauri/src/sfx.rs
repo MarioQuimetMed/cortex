@@ -10,11 +10,19 @@ pub struct Sound {
     pub seconds: f64,
 }
 
-pub const SOUNDS: [Sound; 4] = [
+pub const SOUNDS: [Sound; 12] = [
     Sound { id: "pop", label: "Pop", seconds: 0.14 },
     Sound { id: "click", label: "Clic", seconds: 0.06 },
     Sound { id: "whoosh", label: "Barrido", seconds: 0.38 },
     Sound { id: "ding", label: "Campana", seconds: 0.7 },
+    Sound { id: "bubble", label: "Burbuja", seconds: 0.16 },
+    Sound { id: "snap", label: "Chasquido", seconds: 0.08 },
+    Sound { id: "tick", label: "Tic", seconds: 0.04 },
+    Sound { id: "key", label: "Tecla", seconds: 0.09 },
+    Sound { id: "swipe", label: "Roce", seconds: 0.2 },
+    Sound { id: "rise", label: "Subida", seconds: 0.32 },
+    Sound { id: "boom", label: "Golpe grave", seconds: 0.5 },
+    Sound { id: "chime", label: "Cristal", seconds: 0.8 },
 ];
 
 pub fn find(id: &str) -> Option<&'static Sound> {
@@ -28,27 +36,42 @@ pub fn samples(sound: &Sound) -> Vec<f32> {
     (0..count)
         .map(|i| {
             let t = i as f64 / rate;
+            let x = t / sound.seconds;
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = seed as f64 / u32::MAX as f64 * 2.0 - 1.0;
+            let tone = |hz: f64| (TAU * hz * t).sin();
             let value = match sound.id {
                 "pop" => {
                     phase += TAU * (260.0 + 700.0 * (-t * 38.0).exp()) / rate;
                     phase.sin() * (-t * 32.0).exp()
                 }
-                "click" => ((TAU * 2100.0 * t).sin() * 0.6 + (TAU * 3300.0 * t).sin() * 0.4) * (-t * 130.0).exp(),
-                "whoosh" => {
-                    let x = t / sound.seconds;
-                    seed ^= seed << 13;
-                    seed ^= seed >> 17;
-                    seed ^= seed << 5;
-                    let noise = seed as f64 / u32::MAX as f64 * 2.0 - 1.0;
-                    let f = 2.0 * (PI * (400.0 + 3200.0 * (PI * x).sin()) / rate).sin();
+                "bubble" => {
+                    phase += TAU * (380.0 + 900.0 * x) / rate;
+                    phase.sin() * (-t * 14.0).exp()
+                }
+                "rise" => {
+                    phase += TAU * (300.0 + 1500.0 * x * x) / rate;
+                    phase.sin() * (PI * x).sin() * 0.6
+                }
+                "boom" => {
+                    phase += TAU * (48.0 + 110.0 * (-t * 18.0).exp()) / rate;
+                    phase.sin() * (-t * 7.0).exp()
+                }
+                "click" => (tone(2100.0) * 0.6 + tone(3300.0) * 0.4) * (-t * 130.0).exp(),
+                "snap" => noise * 0.6 * (-t * 110.0).exp() + tone(1700.0) * 0.5 * (-t * 70.0).exp(),
+                "tick" => tone(4200.0) * 0.8 * (-t * 200.0).exp(),
+                "key" => noise * 0.4 * (-t * 160.0).exp() + tone(180.0) * 0.7 * (-t * 60.0).exp(),
+                "whoosh" | "swipe" => {
+                    let (low_end, range) = if sound.id == "whoosh" { (400.0, 3200.0) } else { (1500.0, 5000.0) };
+                    let f = 2.0 * (PI * (low_end + range * (PI * x).sin()) / rate).sin();
                     low += f * band;
                     band += f * (noise - low - 0.7 * band);
                     band * (PI * x).sin().powi(2) * 0.9
                 }
-                _ => {
-                    let tone = |hz: f64| (TAU * hz * t).sin();
-                    (tone(1318.0) * 0.6 + tone(2637.0) * 0.25 + tone(3951.0) * 0.1) * (-t * 7.0).exp()
-                }
+                "chime" => (tone(1760.0) * 0.45 + tone(2217.0) * 0.3 + tone(2637.0) * 0.2) * (-t * 6.0).exp(),
+                _ => (tone(1318.0) * 0.6 + tone(2637.0) * 0.25 + tone(3951.0) * 0.1) * (-t * 7.0).exp(),
             };
             let edge = (i as f64 / 48.0).min((count - i) as f64 / 240.0).min(1.0); // evita chasquidos
             (value * edge * 0.8).clamp(-1.0, 1.0) as f32

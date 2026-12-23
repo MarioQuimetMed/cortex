@@ -7,6 +7,7 @@ pub mod fonts;
 pub mod gpu;
 pub mod join;
 pub mod model;
+pub mod names;
 pub mod render;
 pub mod repeats;
 pub mod sfx;

@@ -1,5 +1,5 @@
 //! Modelo de voz: descarga verificada y transcripción con tiempos por palabra.
-use crate::{ffmpeg::{data_dir, CANCELLED}, fillers, gpu, model::*, repeats::{self, RawWord}, speech};
+use crate::{ffmpeg::{data_dir, CANCELLED}, fillers, gpu, model::*, names, repeats::{self, RawWord}, speech};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::c_void,
@@ -160,13 +160,14 @@ impl Transcriber {
 
     /// Whisper oye juntos los tramos que caben en su ventana: con frases sueltas le falta contexto y se inventa palabras.
     pub fn transcribe(
-        &self, pcm: &[f32], speech: &[Interval], spans: &[Interval], language: &str,
+        &self, pcm: &[f32], speech: &[Interval], spans: &[Interval], language: &str, names: &str,
         cancel: &AtomicBool, mut progress: impl FnMut(f64),
     ) -> Result<Vec<RawWord>> {
         let mut state = self.context.create_state().map_err(|e| format!("No hay memoria suficiente para transcribir: {e}"))?;
         let rate = speech::RATE as f64;
         // Los núcleos físicos rinden más que los hilos lógicos.
         let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 12));
+        let prompt = format!("{} {}", fillers::guide(language), names::prompt(names)).trim().to_string();
         let total: f64 = spans.iter().map(|s| s.end - s.start).sum();
         let mut done = 0.0;
         let mut words = vec![];
@@ -184,7 +185,7 @@ impl Transcriber {
             params.set_language(Some(language));
             params.set_n_threads(threads as i32);
             params.set_no_context(true); // cada ventana, por su cuenta; solo recibe la guía
-            params.set_initial_prompt(fillers::guide(language));
+            params.set_initial_prompt(&prompt);
             params.set_single_segment(false);
             params.set_print_progress(false);
             params.set_print_realtime(false);
@@ -223,7 +224,20 @@ impl Transcriber {
             done += span.end - span.start;
             progress(done / total);
         }
-        Ok(words)
+        Ok(names::apply(words, names))
+    }
+
+    /// Idioma que se habla, según la primera ventana con voz.
+    pub fn language(&self, pcm: &[f32], spans: &[Interval]) -> Result<&'static str> {
+        let fail = |e: whisper_rs::WhisperError| format!("No se pudo reconocer el idioma: {e}. Elígelo en la lista.");
+        let Some(group) = speech::windows(spans).into_iter().next() else { return Ok("es") };
+        let sample = |t: f64| ((t * speech::RATE as f64) as usize).min(pcm.len());
+        let mut audio = pcm[sample(group[0].start)..sample(group[group.len() - 1].end)].to_vec();
+        audio.resize(audio.len().max(speech::RATE as usize * 11 / 10), 0.0);
+        let mut state = self.context.create_state().map_err(fail)?;
+        state.pcm_to_mel(&audio, 4).map_err(fail)?;
+        let (id, _) = state.lang_detect(0, 4).map_err(fail)?;
+        Ok(whisper_rs::get_lang_str(id).unwrap_or("es"))
     }
 }
 

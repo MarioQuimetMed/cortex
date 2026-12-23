@@ -1,16 +1,37 @@
 import { ask } from '@tauri-apps/plugin-dialog';
 import { Film, FolderOpen, X } from 'lucide-react';
-import { api, clock, fileUrl, type AppInfo, type Model, type Recent } from '../api';
+import { api, clock, fileUrl, type AppInfo, type Hearing, type Model, type Recent } from '../api';
 
 interface Props {
-  info: AppInfo; recents: Recent[]; language: string; model: Model; dragging: boolean;
-  onLanguage: (l: string) => void; onSelectModel: (m: Model) => void; onPick: () => void; onOpen: (id: string) => void; onChanged: () => void; onModel: () => void;
+  info: AppInfo; recents: Recent[]; hearing: Hearing; dragging: boolean;
+  onHearing: (h: Partial<Hearing>) => void; onPick: () => void; onOpen: (id: string) => void; onChanged: () => void; onModel: () => void;
 }
 
 const when = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export function Start({ info, recents, language, model, dragging, onLanguage, onSelectModel, onPick, onOpen, onChanged, onModel }: Props) {
-  const missing = info.models.find((m) => m.id === model && !m.ready);
+/** Lo que ayuda a transcribir bien: el idioma, la precisión y los nombres que el modelo no conoce. */
+export function HearingFields({ hearing, onHearing }: { hearing: Hearing; onHearing: (h: Partial<Hearing>) => void }) {
+  return (
+    <>
+      <label htmlFor="language">Idioma</label>
+      <select id="language" value={hearing.language} onChange={(e) => onHearing({ language: e.target.value })}>
+        <option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option><option value="auto">Reconocerlo solo</option>
+      </select>
+      <label htmlFor="model">Precisión</label>
+      <select id="model" value={hearing.model} onChange={(e) => onHearing({ model: e.target.value as Model })}>
+        <option value="precise">Máxima</option><option value="fast">Rápida, escribe algo peor</option>
+      </select>
+      <label htmlFor="names">Nombres</label>
+      <input
+        id="names" type="text" value={hearing.names} maxLength={400} placeholder="CapCut, Rodríguez, tu marca…" spellCheck={false}
+        title="Nombres, marcas o palabras difíciles que dices en el video, separados por comas" onChange={(e) => onHearing({ names: e.target.value })}
+      />
+    </>
+  );
+}
+
+export function Start({ info, recents, hearing, dragging, onHearing, onPick, onOpen, onChanged, onModel }: Props) {
+  const missing = info.models.find((m) => m.id === hearing.model && !m.ready);
   const remove = async (r: Recent) => {
     const yes = await ask(r.joined
       ? `Se borrarán los cortes, las correcciones y el video unido de «${r.name}». Si lo exportaste a CapCut, allí dejará de verse. Tus archivos originales no se tocan.`
@@ -26,16 +47,10 @@ export function Start({ info, recents, language, model, dragging, onLanguage, on
         <p>Cortex quita los silencios y las tomas repetidas, y escribe los subtítulos. Si sueltas varios, los une en uno solo. Nada sale de tu computadora.</p>
         <div className="row">
           <button className="primary" autoFocus onClick={onPick}><FolderOpen />Abrir videos</button>
-          <label>Se habla en{' '}
-            <select value={language} onChange={(e) => onLanguage(e.target.value)}>
-              <option value="es">español</option><option value="en">inglés</option><option value="pt">portugués</option>
-            </select>
-          </label>
-          <label title="La máxima precisión escribe mejor, pero tarda más.">Transcripción{' '}
-            <select value={model} onChange={(e) => onSelectModel(e.target.value as Model)}>
-              <option value="precise">máxima precisión</option><option value="fast">rápida</option>
-            </select>
-          </label>
+        </div>
+        <div className="grid hearing">
+          <HearingFields hearing={hearing} onHearing={onHearing} />
+          <span /><p className="soft">Escribe aquí los nombres y marcas que dices, para que salgan bien en los subtítulos.</p>
         </div>
         {missing && (
           <div className="model">

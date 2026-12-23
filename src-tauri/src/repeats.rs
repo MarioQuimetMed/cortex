@@ -82,9 +82,9 @@ fn common_words(a: &[String], b: &[String]) -> usize {
 }
 
 /// En cada posible reinicio compara las N palabras anteriores con las siguientes y elige el N que mejor encaja.
-/// Las muletillas ya marcadas no cuentan: «quiero que, eh, quiero que veas» también es una repetición.
-pub fn mark_repeats(all: &mut [Word]) {
-    let mut words: Vec<&mut Word> = all.iter_mut().filter(|w| w.cut != Some(CutReason::Filler)).collect();
+/// Devuelve dónde empieza la toma repetida, dónde empieza la buena y dónde termina.
+fn find(words: &[&Word]) -> Vec<[usize; 3]> {
+    let mut found = vec![];
     let tokens: Vec<String> = words.iter().map(|w| normalize(&w.text)).collect();
     let len = tokens.len();
     for k in 1..len {
@@ -113,8 +113,57 @@ pub fn mark_repeats(all: &mut [Word]) {
                 best = (score, n);
             }
         }
-        for w in &mut words[k - best.1..k] {
-            w.cut = Some(CutReason::Repeat);
+        let n = best.1;
+        if n == 0 {
+            continue;
+        }
+        let mut end = k + n;
+        if phrase_start {
+            // La buena llega hasta donde deja de parecerse a la repetida, y hasta el final de esa frase.
+            let (a, b) = (&tokens[k - n..k], &tokens[k..len.min(k + n + 3)]);
+            let all = common_words(a, b);
+            end = k + (1..=b.len()).find(|m| common_words(a, &b[..*m]) == all).unwrap_or(b.len());
+            while end < len && words[end].phrase == words[end - 1].phrase {
+                end += 1;
+            }
+        }
+        found.push([k - n, k, end]);
+    }
+    found
+}
+
+/// Las muletillas ya marcadas no cuentan: «quiero que, eh, quiero que veas» también es una repetición.
+fn counted(words: &[Word]) -> Vec<usize> {
+    (0..words.len()).filter(|&i| words[i].cut != Some(CutReason::Filler)).collect()
+}
+
+pub fn mark_repeats(words: &mut [Word]) {
+    let at = counted(words);
+    let found = find(&at.iter().map(|&i| &words[i]).collect::<Vec<_>>());
+    for i in found.into_iter().flat_map(|[from, to, _]| &at[from..to]) {
+        words[*i].cut = words[*i].cut.or(Some(CutReason::Repeat));
+    }
+}
+
+/// Las tomas de cada repetición, de la primera a la última: primera y última palabra de cada una. No depende de cuál se quitó.
+pub fn takes(words: &[Word]) -> Vec<Vec<[usize; 2]>> {
+    let at = counted(words);
+    let mut groups: Vec<Vec<[usize; 2]>> = vec![];
+    for [from, to, end] in find(&at.iter().map(|&i| &words[i]).collect::<Vec<_>>()) {
+        match groups.last_mut() {
+            // El tercer intento repite el segundo.
+            Some(group) if group[group.len() - 1][0] == from => {
+                group.pop();
+                group.extend([[from, to], [to, end]]);
+            }
+            _ => {
+                // Una toma larga puede traer dentro otras repeticiones: se va entera.
+                while groups.last().is_some_and(|g| g[0][0] >= from) {
+                    groups.pop();
+                }
+                groups.push(vec![[from, to], [to, end]]);
+            }
         }
     }
+    groups.into_iter().map(|g| g.into_iter().map(|[from, to]| [at[from], at[to - 1]]).collect()).collect()
 }

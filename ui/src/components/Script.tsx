@@ -1,5 +1,5 @@
 import { Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
-import { Highlighter, PencilLine, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Highlighter, PencilLine, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clock, type Word } from '../api';
 import type { Player } from '../player';
@@ -282,6 +282,10 @@ const Phrase = memo(function Phrase({ from, words, range, editing, matched, play
         })}
         {why && <span className="why">{why}</span>}
       </p>
+      <button
+        className="icon hear" tabIndex={-1} onClick={() => player.listen(Math.max(0, words[0]!.start - 0.05), words.at(-1)!.end + 0.1)}
+        aria-label="Escuchar la frase" title="Escuchar solo esta frase"
+      ><Play /></button>
       <button
         className="icon toggle" tabIndex={-1} onClick={() => onRemove({ anchor: from, focus: from + words.length - 1 })}
         aria-label={cut ? 'Recuperar la frase' : 'Quitar la frase'} title={cut ? 'Recuperar la frase' : 'Quitar la frase'}

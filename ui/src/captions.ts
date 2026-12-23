@@ -51,11 +51,11 @@ export function pose(style: Style, canvas: Montage['canvas'], c: Caption, index:
 
 export const lit = (style: Style, word: CaptionWord, at: number) => (style.karaoke ? at >= word.start && at < word.end : word.highlight);
 
-type Look = Omit<Style, 'size' | 'positionX' | 'positionY' | 'uppercase'>;
+type Look = Omit<Style, 'size' | 'positionX' | 'positionY'>;
 const base: Look = {
   font: 'arial-black', highlightFont: '', color: '#ffffff', highlightColor: '#ffe14a', strokeColor: '#000000', glowColor: '#1e7bff',
   maxWords: 3, layout: 'line', reveal: 'all', highlightScale: 1.15, animation: 'pop', highlightAnimation: null, exit: 'none', easing: 'smooth',
-  duration: 0.28, distance: 1, blur: 0, glow: 0, stroke: 1, spacing: 1, karaoke: false,
+  duration: 0.28, distance: 1, blur: 0, glow: 0, stroke: 1, spacing: 1, karaoke: false, uppercase: false,
 };
 /** Puntos de partida completos: después se puede cambiar todo. No tocan el tamaño ni el lugar. */
 export const PRESETS: { id: string; label: string; look: Look }[] = [
@@ -65,7 +65,16 @@ export const PRESETS: { id: string; label: string; look: Look }[] = [
       animation: 'none', highlightAnimation: 'up', duration: 0.35, distance: 1.5, blur: 0.8, glow: 0.8, stroke: 0, spacing: 0.8,
     },
   },
+  {
+    id: 'fire', label: 'Fuego', look: {
+      ...base, font: 'arial-bold', highlightFont: 'arial-black', highlightColor: '#ff9a3d', glowColor: '#ff5a00', layout: 'stack', reveal: 'word', maxWords: 5,
+      highlightScale: 1.75, animation: 'fade', highlightAnimation: 'up', duration: 0.3, blur: 0.5, glow: 0.7, stroke: 0.5, spacing: 0.85,
+    },
+  },
   { id: 'pop', label: 'Rebote', look: base },
+  {
+    id: 'viral', label: 'Viral', look: { ...base, font: 'segoe-black', highlightColor: '#35e06f', highlightScale: 1.1, stroke: 1.5, uppercase: true, duration: 0.2 },
+  },
   { id: 'karaoke', label: 'Karaoke', look: { ...base, font: 'segoe-black', highlightColor: '#4ade80', maxWords: 5, highlightScale: 1, animation: 'fade', karaoke: true } },
   {
     id: 'impact', label: 'Impacto', look: {
@@ -77,6 +86,17 @@ export const PRESETS: { id: string; label: string; look: Look }[] = [
     id: 'clean', label: 'Limpio', look: {
       ...base, font: 'segoe-bold', highlightColor: '#ffffff', maxWords: 5, highlightScale: 1, animation: 'up', exit: 'up', duration: 0.35, distance: 0.6, blur: 0.4, stroke: 0.4,
     },
+  },
+  {
+    id: 'one', label: 'De a una', look: { ...base, font: 'impact', highlightColor: '#ffe14a', maxWords: 1, highlightScale: 1.25, stroke: 1.3, uppercase: true, duration: 0.2 },
+  },
+  {
+    id: 'editorial', label: 'Editorial', look: {
+      ...base, font: 'georgia', highlightColor: '#c9a2ff', layout: 'stack', maxWords: 5, highlightScale: 1.7, animation: 'fade', exit: 'fade', duration: 0.4, stroke: 0.4, spacing: 0.9,
+    },
+  },
+  {
+    id: 'sides', label: 'Laterales', look: { ...base, font: 'bahnschrift', highlightColor: '#5ad1ff', maxWords: 4, animation: 'alternate', exit: 'fade', duration: 0.35, blur: 0.3, stroke: 0.8 },
   },
 ];
 export const presetOf = (style: Style) => PRESETS.find((p) => Object.entries(p.look).every(([k, v]) => style[k as keyof Style] === v))?.id ?? '';
