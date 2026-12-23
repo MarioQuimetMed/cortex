@@ -107,7 +107,8 @@ export function Preview({ project, file, settings, montage, font, highlightFont,
   const jump = (direction: -1 | 1) => {
     const now = player.position;
     const next = direction > 0 ? montage.captions.find((c) => c.start > now + 0.02) : montage.captions.findLast((c) => c.end < now) ?? montage.captions[0];
-    if (next) player.show(next.start + 0.01);
+    // Un poco después de empezar: al principio todavía está entrando y no se lee.
+    if (next) player.show(next.start + Math.min(0.6, (next.end - next.start) * 0.6));
   };
 
   // El subtítulo se coloca arrastrándolo.
