@@ -104,6 +104,7 @@ export const api = {
   installUpdate: () => invoke('install_update'),
   reveal: (path: string) => invoke('reveal', { path }),
   licenses: () => invoke<string>('licenses'),
+  openLicenses: () => invoke('open_licenses'),
 };
 
 export const clock = (s: number) => {

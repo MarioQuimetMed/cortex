@@ -42,6 +42,9 @@ const RANK: usize = 4;
 const MIXED: usize = RANK + STATE * 2;
 const EPSILON: f32 = 1e-5;
 
+/// Fabricante de las tarjetas simuladas de Windows.
+const MICROSOFT: u32 = 0x1414;
+
 #[derive(Clone, Copy)]
 enum Shader { Conv, Linear, LinearConv, LayerNorm, NormStats, NormApply, Scan }
 macro_rules! shader {
@@ -104,7 +107,8 @@ fn open(software: bool) -> Win<Opened> {
                 Err(_) => break,
             };
             let about = adapter.GetDesc1()?;
-            if about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+            // Las de Microsoft son simuladas (escritorio remoto, máquinas virtuales): por dentro usan el procesador.
+            if about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || about.VendorId == MICROSOFT {
                 continue;
             }
             match create(Some(&*adapter)) {

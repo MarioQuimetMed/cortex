@@ -485,12 +485,19 @@ fn murmur(seconds: f32) -> Vec<f32> {
 #[test]
 fn la_limpieza_maxima_da_lo_mismo_que_la_red_original() {
     // Sin tarjeta gráfica, con el Direct3D por software de Windows: por eso es tan corto.
-    let input = murmur(0.4);
+    // Con la voz de Windows, porque lo que no parece una voz la red lo borra, y con algo de ruido.
+    let file = std::env::temp_dir().join(format!("cortex-voz-{}.wav", std::process::id()));
+    let speak = format!("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('{}'); $s.Speak('Hello my friends'); $s.Dispose()", file.display());
+    assert!(std::process::Command::new("powershell").args(["-NoProfile", "-Command", &speak]).status().unwrap().success());
+    let voice = ffmpeg::extract_pcm(&file, 48_000, 1, "").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let begin = voice.iter().position(|s| s.abs() > 0.02).unwrap();
+    let input: Vec<f32> = voice[begin..begin + 24_000].iter().zip(murmur(0.5)).map(|(v, m)| v + m * 0.1).collect();
     let options = deep::Options { software: true, ..Default::default() };
     let started = std::time::Instant::now();
     let last = std::cell::Cell::new(0.0);
     let found = deep::voice(&input, &options, &Default::default(), &|p| last.set(p)).unwrap();
-    println!("0,4 s limpios en {:.1} s", started.elapsed().as_secs_f64());
+    println!("0,5 s limpios en {:.1} s", started.elapsed().as_secs_f64());
     let network = reuse_rs::Offline::load(concat!(env!("CARGO_MANIFEST_DIR"), "/bin/maxima.safetensors")).unwrap();
     let expected = network.enhance(&input, 48_000).unwrap();
     assert_eq!((found.len(), expected.len()), (input.len(), input.len()));

@@ -617,9 +617,21 @@ fn reveal(path: PathBuf) -> Result<()> {
     command.spawn().map(|_| ()).map_err(|e| format!("No se pudo abrir el Explorador: {e}"))
 }
 
+const LICENSES: &str = include_str!("../licencias.txt");
+
+/// Lo que incluye Cortex y de quién es, sin los textos completos: no caben en un aviso.
 #[tauri::command]
 fn licenses() -> &'static str {
-    include_str!("../licencias.txt")
+    LICENSES.split("\n----------").next().unwrap_or(LICENSES).trim_end()
+}
+
+/// Abre los textos completos en el editor de Windows.
+#[tauri::command]
+fn open_licenses() -> Result<()> {
+    let path = ffmpeg::data_dir().join("licencias.txt");
+    let failed = |e: std::io::Error| format!("No se pudieron abrir las licencias: {e}");
+    fs::write(&path, LICENSES).map_err(failed)?;
+    std::process::Command::new("notepad.exe").arg(path).spawn().map(|_| ()).map_err(failed)
 }
 
 fn video_arguments(args: impl Iterator<Item = String>) -> Vec<String> {
@@ -663,7 +675,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info, list_fonts, import_fonts, remove_font, list_sounds, import_sounds, remove_sound, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
             voice_card, prepare_voice, mark_fillers, mark_repeats, find_takes, transcribe_again, rename_project, auto_highlight, download_model, cancel,
-            export_capcut, export_mp4, export_srt, check_update, install_update, reveal, licenses
+            export_capcut, export_mp4, export_srt, check_update, install_update, reveal, licenses, open_licenses
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Cortex");

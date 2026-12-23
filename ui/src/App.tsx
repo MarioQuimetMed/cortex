@@ -2,7 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { message, open as pickFile, save as pickTarget } from '@tauri-apps/plugin-dialog';
+import { ask, open as pickFile, save as pickTarget } from '@tauri-apps/plugin-dialog';
 import {
   ChevronRight, CircleAlert, CircleCheck, FolderOpen, House, Redo2, Settings2, Undo2, X,
 } from 'lucide-react';
@@ -439,6 +439,10 @@ export function App() {
       `«%» ya está en los proyectos de CapCut: ${clock(duration)}, ${clips.length} clips y ${captions.length} subtítulos editables. Si CapCut estaba abierto, reinícialo para verlo.`);
   };
   const canExport = Boolean(project && montage?.clips.length && !work);
+  const about = async () => {
+    const more = await ask(`Cortex ${info?.version}\n\n${await api.licenses()}`, { title: 'Acerca de Cortex', okLabel: 'Ver las licencias', cancelLabel: 'Cerrar' });
+    if (more) await api.openLicenses();
+  };
   const optionsMenu = async () => {
     const choice = (id: Theme, label: string) => CheckMenuItem.new({ text: label, checked: theme === id, action: () => setTheme(id) });
     const menu = await Menu.new({
@@ -448,7 +452,7 @@ export function App() {
         update
           ? MenuItem.new({ text: `Actualizar a Cortex ${update}`, enabled: !work, action: () => void installUpdate() })
           : MenuItem.new({ text: 'Buscar actualizaciones', action: () => void findUpdate() }),
-        MenuItem.new({ text: 'Acerca de Cortex', action: async () => { await message(`Cortex ${info?.version}\n\n${await api.licenses()}`, { title: 'Acerca de Cortex' }); } }),
+        MenuItem.new({ text: 'Acerca de Cortex', action: () => void about().catch(fail) }),
       ]),
     });
     await menu.popup();
