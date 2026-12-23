@@ -51,7 +51,7 @@ Las cifras que cambian usan ancho fijo. El tamaño del guion es mayor a propósi
 ## Medidas
 
 Espaciado 4, 8, 12, 16 y 24. Radio 4 en controles y 0 en paneles, que van unidos por separadores de 5 px arrastrables.
-Desde 1140 px de ancho los ajustes tienen su propia columna entre el guion y el video; con menos, van debajo del video.
+Desde 980 px de ancho los ajustes tienen su propia columna entre el guion y el video; con menos, van debajo del video.
 Controles de 28 px de alto. Ventana mínima 860 × 560.
 
 ## Estados

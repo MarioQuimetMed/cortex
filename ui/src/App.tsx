@@ -30,7 +30,7 @@ interface Notice { kind: 'error' | 'done'; text: string; path?: string; video?: 
 const STEPS = [['cuts', 'Cortes'], ['style', 'Estilo'], ['export', 'Exportar']] as const;
 type Step = (typeof STEPS)[number][0];
 /** Desde este ancho, los ajustes tienen su propia columna. */
-const WIDE = 1140;
+const WIDE = 980;
 const EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi'];
 const MOST = 100;
 const player = new Player();
@@ -97,9 +97,9 @@ export function App() {
   const { doc, canUndo, canRedo, reset, change, undo, redo } = useHistory();
   const wide = innerWidth >= WIDE;
   const column = usePanelSize('ajustes', 340, 300, () => 520);
-  const side = usePanelSize('side', 360, 260, () => innerWidth - (wide ? column.size + 330 : 420));
+  const side = usePanelSize('side', 360, 260, () => innerWidth - (wide ? column.size + 350 : 420));
   const bottom = usePanelSize('bottom-2', 190, 140, () => innerHeight * 0.4);
-  const settingsHeight = usePanelSize('settings', 330, 140, () => innerHeight - 380);
+  const settingsHeight = usePanelSize('settings', 330, 140, () => (innerHeight - bottom.size - 90) * 0.6);
   const [, resized] = useState(0);
 
   const refresh = useCallback(() => { api.recents().then(setRecents, (e) => setNotice({ kind: 'error', text: text(e) })); }, []);

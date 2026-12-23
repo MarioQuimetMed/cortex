@@ -17,6 +17,8 @@ const DENOISE: [Denoise, string][] = [['off', 'No'], ['soft', 'Suave'], ['strong
 /** Silencio mínimo y respiro de cada ritmo; los mismos que `rule` en src-tauri/src/timeline.rs. */
 const RULES: Record<Exclude<Pace, 'off'>, [number, number]> = { soft: [0.7, 0.16], normal: [0.4, 0.1], aggressive: [0.22, 0.05] };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** Con décimas: hay silencios de menos de un segundo. */
+const exact = (t: number) => `${clock(t)},${Math.floor((t + 1e-6) * 10) % 10}`;
 const read = (words: Word[], [from, to]: Take) => words.slice(from, to + 1).map((w) => w.text).join(' ');
 
 /** Paso 1: lo que Cortex decidió quitar, para oírlo y cambiar de idea. */
@@ -77,10 +79,10 @@ export function Cuts({ project, doc, montage, player, busy, hearing, onHearing, 
                 <li key={s.start}>
                   <label className={s.kept ? '' : 'out'}>
                     <input type="checkbox" checked={!s.kept} onChange={() => toggle(s)} />
-                    <span className="digits">{clock(s.start)} – {clock(s.end)}</span>
+                    <span className="digits">{exact(s.start)} – {exact(s.end)}</span>
                     <span className="soft digits">{seconds(s.end - s.start)}</span>
                   </label>
-                  <Hear what={`el silencio de ${clock(s.start)}`} onClick={() => player.listen(Math.max(0, s.start - 0.6), Math.min(duration, s.end + 0.6))} />
+                  <Hear what={`el silencio de ${exact(s.start)}`} onClick={() => player.listen(Math.max(0, s.start - 0.6), Math.min(duration, s.end + 0.6))} />
                 </li>
               ))}
             </ul>
