@@ -1,5 +1,5 @@
 // Abre el Cortex.exe recién compilado con dos videos y comprueba la unión de principio a fin.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -252,6 +252,8 @@ try {
   assert.match(fs.readFileSync(text, 'utf8'), /^1\r\n00:00:0\d,\d{3} --> 00:00:0\d,\d{3}\r\n\S/);
   await js(`window.__TAURI_INTERNALS__.invoke('export_mp4', ${JSON.stringify({ doc: await state(), output })})`);
   execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-i', output, '-vf', 'fps=8,scale=200:-2,tile=8x2', '-frames:v', '1', path.join(shots, 'vertical.png')]);
+  const about = String(spawnSync('src-tauri/bin/ffmpeg.exe', ['-hide_banner', '-i', output]).stderr);
+  assert(/Video:/.test(about) && !/SAR (?!1:1 )/.test(about), `puntos cuadrados: ${about}`);
 
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 860, deviceScaleFactor: 1, mobile: false });
   await sleep(600);

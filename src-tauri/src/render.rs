@@ -177,10 +177,11 @@ fn transform(media: &Media, canvas: [u32; 2], clip: &Clip) -> String {
     let even = |v: f64| ((v / 2.0).round() as u32 * 2).max(2);
     let (across, down) = if clip.turn % 180 == 90 { (h, w) } else { (w, h) };
     // Se recorta antes de ampliar: así no se calculan puntos que no se van a ver.
+    // Al redondear a medidas pares, `scale` marcaría puntos no cuadrados: `setsar` lo evita.
     let seen = |size: u32, room: u32| even((room as f64 / clip.scale).min(size as f64)).min(size);
     let (x, y) = (seen(across, canvas[0]), seen(down, canvas[1]));
     let (sx, sy) = (even(x as f64 * clip.scale).min(canvas[0]), even(y as f64 * clip.scale).min(canvas[1]));
-    format!("{turn}crop={x}:{y},scale={sx}:{sy},pad={}:{}:(ow-iw)/2:(oh-ih)/2", canvas[0], canvas[1])
+    format!("{turn}crop={x}:{y},scale={sx}:{sy},setsar=1,pad={}:{}:(ow-iw)/2:(oh-ih)/2", canvas[0], canvas[1])
 }
 
 /// Fotogramas del original, del primero (incluido) al último (excluido).

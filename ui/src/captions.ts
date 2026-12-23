@@ -62,7 +62,7 @@ export const PRESETS: { id: string; label: string; look: Look }[] = [
   {
     id: 'neon', label: 'Neón', look: {
       ...base, font: 'arial', highlightFont: 'arial-bold', highlightColor: '#6cc4ff', layout: 'stack', reveal: 'word', maxWords: 4, highlightScale: 1.9,
-      animation: 'none', highlightAnimation: 'up', duration: 0.35, distance: 1.5, blur: 0.8, glow: 0.8, stroke: 0, spacing: 0.8,
+      animation: 'none', highlightAnimation: 'up', duration: 0.35, distance: 1.5, blur: 0.8, glow: 0.8, stroke: 0.5, spacing: 0.8,
     },
   },
   {

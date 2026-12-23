@@ -81,6 +81,16 @@ fn common_words(a: &[String], b: &[String]) -> usize {
     row[b.len()]
 }
 
+/// «Una vez al día.» y «¿Una vez al día?» son una respuesta y una pregunta, no dos tomas.
+/// Solo cuenta si la primera frase quedó completa y es corta: en las largas, Whisper no siempre puntúa igual cada toma.
+fn asks_and_tells(words: &[&Word], start: usize, k: usize) -> bool {
+    const SHORT: usize = 8;
+    let asks = |from: usize, to: usize| words[from..to].iter().find(|w| ends_sentence(&w.text)).map(|w| w.text.ends_with('?'));
+    let unfinished = |w: &Word| w.text.ends_with("...") || w.text.ends_with('…');
+    k - start <= SHORT && !unfinished(words[k - 1])
+        && matches!((asks(start, k), asks(k, words.len())), (Some(first), Some(second)) if first != second)
+}
+
 /// En cada posible reinicio compara las N palabras anteriores con las siguientes y elige el N que mejor encaja.
 /// Devuelve dónde empieza la toma repetida, dónde empieza la buena y dónde termina.
 fn find(words: &[&Word]) -> Vec<[usize; 3]> {
@@ -109,7 +119,7 @@ fn find(words: &[&Word]) -> Vec<[usize; 3]> {
                 (n >= 2 && k + n <= len && a == &tokens[k..k + n], n)
             };
             let score = matches as i64 - 2 * (n - matches.min(n)) as i64;
-            if accepted && score > best.0 {
+            if accepted && score > best.0 && !(phrase_start && asks_and_tells(words, start, k)) {
                 best = (score, n);
             }
         }

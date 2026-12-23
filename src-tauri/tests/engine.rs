@@ -49,6 +49,20 @@ fn respeta_recursos_retoricos_y_enfasis() {
 }
 
 #[test]
+fn una_pregunta_y_su_respuesta_no_son_tomas_repetidas() {
+    for p in [
+        &["Sería una vez al día.", "¿Una vez al día como máximo?"][..], &["¿Una vez al día?", "Una vez al día, como máximo."],
+        &["It is once a day.", "Once a day at most?"],
+    ] {
+        assert_eq!(kept(p), p.join(" "));
+    }
+    // Dos veces la misma pregunta, o una frase a medias, sí son tomas.
+    assert_eq!(kept(&["¿Una vez al día?", "¿Una vez al día como máximo?"]), "¿Una vez al día como máximo?");
+    assert_eq!(kept(&["Una vez al día...", "¿Una vez al día como máximo?"]), "¿Una vez al día como máximo?");
+    assert_eq!(kept(&["Una vez al", "¿Una vez al día como máximo?"]), "¿Una vez al día como máximo?");
+}
+
+#[test]
 fn clips_contiguos_en_fotogramas_exactos_y_sin_lo_cortado() {
     let (mut words, speech, duration) = script(&["uno dos tres cuatro", "cinco seis siete", "ocho nueve diez"]);
     words.iter_mut().filter(|w| w.phrase == 1).for_each(|w| w.cut = Some(CutReason::Manual));
@@ -758,7 +772,7 @@ fn otra_forma_se_llena_entera() {
     assert_eq!([Format::Auto, Format::Vertical, Format::Square, Format::Wide].map(|f| build(f).canvas), [[1920, 1080], [1080, 1920], [1080, 1080], [1920, 1080]]);
     let tall = build(Format::Vertical);
     assert!((tall.clips[0].scale - 1920.0 / 1080.0).abs() < 1e-6);
-    assert!(render::video_filter(&wide, &tall, &tall.clips, 0).contains("crop=608:1080,scale=1080:1920"));
+    assert!(render::video_filter(&wide, &tall, &tall.clips, 0).contains("crop=608:1080,scale=1080:1920,setsar=1"));
     assert!(tall.captions.iter().flat_map(|c| &c.words).all(|w| w.x > 0.0 && w.x < 1080.0));
 }
 #[test]
