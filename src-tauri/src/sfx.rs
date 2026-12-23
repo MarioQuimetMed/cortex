@@ -1,6 +1,6 @@
-//! Sonidos sintetizados aquí mismo: no dependen de bibliotecas con licencia.
-use crate::model::Result;
-use std::{f64::consts::{PI, TAU}, fs, path::Path};
+//! Sonidos sintetizados aquí mismo, que no dependen de bibliotecas con licencia, y los que añade la persona.
+use crate::{capcut::safe_name, ffmpeg, model::Result};
+use std::{f64::consts::{PI, TAU}, fs, path::{Path, PathBuf}};
 
 pub const RATE: u32 = 48_000;
 
@@ -25,9 +25,88 @@ pub const SOUNDS: [Sound; 12] = [
     Sound { id: "chime", label: "Cristal", seconds: 0.8 },
 ];
 
+/// Lo que lleva una palabra que no debe sonar.
+pub const NONE: &str = "none";
+
 pub fn find(id: &str) -> Option<&'static Sound> {
     SOUNDS.iter().find(|s| s.id == id)
 }
+
+// ---------- Sonidos propios ----------
+
+/// Así empieza el `id` de los propios; sigue el nombre de su archivo.
+const OWN: &str = "propio:";
+/// Un efecto más largo taparía la voz.
+const LONGEST: f64 = 8.0;
+
+fn own_folder() -> PathBuf {
+    ffmpeg::data_dir().join("sounds")
+}
+/// Archivo de un sonido propio, si existe. El `id` puede venir de un proyecto ajeno: no debe salir de la carpeta.
+pub fn own_file(id: &str) -> Option<PathBuf> {
+    let name = id.strip_prefix(OWN).filter(|n| safe_name(n) == *n)?;
+    Some(own_folder().join(format!("{name}.wav"))).filter(|p| p.is_file())
+}
+/// `id` de los sonidos propios, por orden alfabético.
+pub fn own() -> Vec<String> {
+    let files = fs::read_dir(own_folder()).into_iter().flatten().flatten().map(|e| e.path());
+    let mut ids: Vec<String> = files.filter(|p| p.extension().is_some_and(|e| e == "wav"))
+        .map(|p| format!("{OWN}{}", p.file_stem().unwrap_or_default().to_string_lossy())).filter(|id| own_file(id).is_some()).collect();
+    ids.sort_by_cached_key(|id| id.to_lowercase());
+    ids
+}
+pub fn exists(id: &str) -> bool {
+    find(id).is_some() || own_file(id).is_some()
+}
+pub fn label(id: &str) -> String {
+    find(id).map_or_else(|| id.trim_start_matches(OWN).into(), |s| s.label.into())
+}
+/// Muestras de un sonido, propio o no; vacío si ya no está.
+pub fn audio(id: &str) -> Vec<f32> {
+    if let Some(sound) = find(id) {
+        return samples(sound);
+    }
+    let bytes = own_file(id).and_then(|p| fs::read(p).ok()).unwrap_or_default();
+    bytes.get(44..).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0).collect()
+}
+
+/// Deja un sonido listo para usarlo de efecto: empieza en cuanto suena, no se alarga y va al volumen de los demás.
+pub fn trim(mut samples: Vec<f32>) -> Option<Vec<f32>> {
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    if peak < 1e-3 {
+        return None;
+    }
+    let loud = |s: &f32| s.abs() > peak * 0.02;
+    let end = samples.iter().rposition(loud)? + 1;
+    samples.truncate((end + RATE as usize / 50).min(samples.len()));
+    samples.drain(..samples.iter().position(loud)?.saturating_sub(RATE as usize / 500));
+    samples.truncate((LONGEST * RATE as f64) as usize);
+    let (count, fade) = (samples.len(), (RATE as usize / 25).min(samples.len() / 4).max(1));
+    for (i, s) in samples.iter_mut().enumerate() {
+        *s *= 0.8 / peak * ((count - i) as f32 / fade as f32).min(1.0) * ((i + 1) as f32 / 48.0).min(1.0);
+    }
+    Some(samples)
+}
+
+/// Copia un sonido desde un archivo de audio o de video. Devuelve su `id`.
+pub fn import(file: &Path) -> Result<String> {
+    let shown = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let audio = ffmpeg::extract_pcm(file, RATE, 1, "").map_err(|_| format!("{shown} no tiene un sonido que Cortex pueda leer."))?;
+    let samples = trim(audio).ok_or_else(|| format!("{shown} no tiene sonido."))?;
+    let folder = own_folder();
+    fs::create_dir_all(&folder).map_err(|e| format!("No se pudo guardar el sonido: {e}"))?;
+    let base: String = safe_name(&file.file_stem().unwrap_or_default().to_string_lossy()).chars().take(40).collect();
+    let name = (1..).map(|n| safe_name(&if n == 1 { base.clone() } else { format!("{base} {n}") }))
+        .find(|name| !folder.join(format!("{name}.wav")).exists()).unwrap_or_default();
+    write_wav(&folder.join(format!("{name}.wav")), &samples, 1)?;
+    Ok(format!("{OWN}{name}"))
+}
+
+pub fn remove(id: &str) -> Result<()> {
+    own_file(id).map_or(Ok(()), |p| fs::remove_file(p).map_err(|e| format!("No se pudo quitar el sonido: {e}")))
+}
+
+// ---------- Síntesis ----------
 
 pub fn samples(sound: &Sound) -> Vec<f32> {
     let rate = RATE as f64;

@@ -216,6 +216,7 @@ pub fn build_captions(words: &[Word], clips: &[Clip], sections: &[Section], styl
                     CaptionWord {
                         text: if style.uppercase { w.text.to_uppercase() } else { w.text.clone() },
                         highlight: w.highlight,
+                        sound: w.sound.clone(),
                         start: cursor,
                         ..Default::default()
                     }
@@ -245,28 +246,32 @@ fn follows(before: (usize, &Word), next: (usize, &Word), sections: &[Section]) -
     together && before.1.phrase == next.1.phrase && !ends_sentence(&before.1.text)
 }
 
-/// Efectos de sonido al aparecer lo destacado y, si se pide, cada subtítulo. Los elegidos se van turnando.
+/// Efectos de sonido al aparecer lo destacado y, si se pide, cada subtítulo. Los elegidos se van turnando,
+/// salvo en las palabras que tienen el suyo.
 pub fn effects(captions: &[Caption], settings: &Settings) -> Vec<Effect> {
-    let sounds: Vec<&str> = settings.sounds.iter().filter_map(|id| sfx::find(id)).map(|s| s.id).collect();
-    if sounds.is_empty() {
-        return vec![];
-    }
-    let mut times: Vec<(f64, bool)> = vec![];
+    let turns: Vec<&str> = settings.sounds.iter().map(String::as_str).filter(|id| sfx::exists(id)).collect();
+    /// Momento, si manda sobre los de al lado y sonido propio.
+    type Moment<'a> = (f64, bool, Option<&'a str>);
+    let mut moments: Vec<Moment> = vec![];
     for (first, w) in captions.iter().flat_map(|c| c.words.iter().enumerate().map(|(i, w)| (i == 0, w))) {
-        if !(w.highlight || first && settings.sfx_on == Moments::All) {
+        let own = w.sound.as_deref().filter(|id| sfx::exists(id));
+        let turn = !turns.is_empty() && w.sound.as_deref() != Some(sfx::NONE) && (w.highlight || first && settings.sfx_on == Moments::All);
+        if own.is_none() && !turn {
             continue;
         }
-        match times.last_mut() {
+        let leads = w.highlight || own.is_some();
+        match moments.last_mut() {
             // Demasiado juntos se pisan: manda el de la palabra destacada.
-            Some(last) if w.start - last.0 < if w.highlight && last.1 { 0.2 } else { 0.35 } => {
-                if w.highlight && !last.1 {
-                    *last = (w.start, true);
+            Some(last) if w.start - last.0 < if leads && last.1 { 0.2 } else { 0.35 } => {
+                if leads && !last.1 {
+                    *last = (w.start, true, own);
                 }
             }
-            _ => times.push((w.start, w.highlight)),
+            _ => moments.push((w.start, leads, own)),
         }
     }
-    times.into_iter().zip(sounds.iter().cycle()).map(|((at, _), id)| Effect { at, id: id.to_string() }).collect()
+    let mut turns = turns.into_iter().cycle();
+    moments.into_iter().filter_map(|(at, _, own)| own.or_else(|| turns.next()).map(|id| Effect { at, id: id.into() })).collect()
 }
 
 pub fn build_montage(words: &[Word], speech: &[Interval], media: &Media, settings: &Settings, edits: &[Section], keep: &[f64]) -> Montage {

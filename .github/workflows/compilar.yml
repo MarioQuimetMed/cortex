@@ -20,6 +20,9 @@ concurrency:
 env:
   FFMPEG: 9.0.2
   FFMPEG_ZIP_SHA256: 60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba
+  # DPDFNet, la red que limpia la voz.
+  VOZ: https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet2_48khz_hr.onnx
+  VOZ_SHA256: 7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b
   VULKAN: 1.4.370.0
   VULKAN_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
 
@@ -47,14 +50,14 @@ jobs:
           cache: npm
 
       # Incluye la versión comprimida que prepara build.rs.
-      - name: Recuperar FFmpeg
+      - name: Recuperar FFmpeg y el modelo de limpieza
         id: ffmpeg
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src-tauri/bin
-          key: ffmpeg-${{ env.FFMPEG_ZIP_SHA256 }}-${{ hashFiles('src-tauri/build.rs') }}
+          key: ffmpeg-${{ env.FFMPEG_ZIP_SHA256 }}-${{ env.VOZ_SHA256 }}-${{ hashFiles('src-tauri/build.rs') }}
 
-      - name: Descargar FFmpeg
+      - name: Descargar FFmpeg y el modelo de limpieza
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
@@ -64,6 +67,8 @@ jobs:
           Expand-Archive $zip "$env:RUNNER_TEMP\ffmpeg"
           New-Item -ItemType Directory -Force src-tauri/bin | Out-Null
           Copy-Item "$env:RUNNER_TEMP\ffmpeg\*\bin\ffmpeg.exe" src-tauri/bin/ffmpeg.exe
+          curl.exe -fsSL --retry 3 -o src-tauri/bin/voz.onnx $env:VOZ
+          if ((Get-FileHash src-tauri/bin/voz.onnx).Hash -ne $env:VOZ_SHA256) { throw "El modelo de limpieza no es el esperado." }
 
       - name: Recuperar el SDK de Vulkan
         id: vulkan

@@ -3,6 +3,8 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 export interface Word {
   id: number; phrase: number; text: string; start: number; end: number;
   cut: 'repeat' | 'filler' | 'manual' | null; highlight: boolean;
+  /** Sonido propio, o `none` para que no suene; sin él le toca el del turno. */
+  sound?: string | null;
 }
 export type Animation = 'none' | 'pop' | 'left' | 'right' | 'alternate' | 'up' | 'down' | 'fade' | 'zoom' | 'grow' | 'tilt';
 export interface Style {
@@ -20,7 +22,7 @@ export interface Settings {
   pace: Pace;
   /** Segundos; `null` para usar los del ritmo. */
   silence: number | null; breath: number | null;
-  denoise: Denoise; level: boolean; subtitles: boolean;
+  denoise: Denoise; clarity: boolean; level: boolean; subtitles: boolean;
   sounds: string[]; sfxOn: 'highlights' | 'all'; sfxVolume: number; format: Format; style: Style;
 }
 /** Parte del video que se trata por separado; van en el orden en que se verán. */
@@ -41,12 +43,14 @@ export type Take = [number, number];
 export interface Montage {
   canvas: [number, number]; clips: Clip[]; captions: Caption[]; sounds: { at: number; id: string }[]; silences: Silence[]; duration: number;
 }
-export interface Font { id: string; label: string; css: string; weight: number }
+/** `own`: importada. `partial`: le faltan letras del español. */
+export interface Font { id: string; label: string; path: string; own: boolean; partial: boolean }
+export interface Sound { id: string; label: string; path: string; own: boolean }
 /** Modelo de voz: large-v3 completo o su versión turbo. */
 export type Model = 'precise' | 'fast';
 export interface AppInfo {
   version: string; capcut: boolean; models: { id: Model; size: number; ready: boolean }[]; fonts: Font[];
-  sounds: { id: string; label: string; path: string }[]; accent: string | null; defaults: Settings; pending: string[];
+  sounds: Sound[]; accent: string | null; defaults: Settings; pending: string[];
 }
 export interface Recent {
   id: string; name: string; duration: number; source: string; available: boolean; joined: boolean; thumbnail: string | null; modified: number;
@@ -63,6 +67,13 @@ export const fileUrl = convertFileSrc;
 
 export const api = {
   info: () => invoke<AppInfo>('app_info'),
+  fonts: () => invoke<Font[]>('list_fonts'),
+  /** Devuelve el `id` de cada una. */
+  importFonts: (paths: string[]) => invoke<string[]>('import_fonts', { paths }),
+  removeFont: (id: string) => invoke('remove_font', { id }),
+  sounds: () => invoke<Sound[]>('list_sounds'),
+  importSounds: (paths: string[]) => invoke<string[]>('import_sounds', { paths }),
+  removeSound: (id: string) => invoke('remove_sound', { id }),
   show: () => invoke('show_window'),
   recents: () => invoke<Recent[]>('list_projects'),
   remove: (id: string) => invoke('delete_project', { id }),

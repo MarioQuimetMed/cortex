@@ -194,6 +194,8 @@ try {
   const state = async () => { await sleep(1200); return JSON.parse(fs.readFileSync(saved, 'utf8')); };
   const montage = async () => js(`window.__TAURI_INTERNALS__.invoke('compute', ${JSON.stringify({ doc: await state() })})`);
   await js(`document.querySelectorAll('.settings details').forEach((d) => { d.open = true; })`);
+  await js(`[...document.querySelectorAll('.settings button')].find((b) => b.textContent === 'Voz de estudio').click()`);
+  await until('la vista previa suena limpia', `/voz2-strong-true-true/.test(decodeURIComponent(document.querySelector('video').src)) && document.querySelector('video').readyState >= 2`);
   await shot('revisar');
   const first = await montage();
   const boxes = `[...document.querySelectorAll('.settings details .cuts input[type=checkbox]')]`;
@@ -225,6 +227,88 @@ try {
   await press('Subtítulo siguiente');
   await until('hay un subtítulo', `document.querySelector('.caption span')`);
   await shot('paso-2');
+
+  // Una fuente que no está instalada: Consolas con otro nombre. Llega como si se soltara su archivo en la ventana.
+  const drop = (...paths) => js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', ${JSON.stringify({ event: 'open-files', payload: paths })})`);
+  const utf16 = (t) => Buffer.from(t, 'utf16le').swap16();
+  const letters = fs.readFileSync('C:/Windows/Fonts/consola.ttf');
+  for (let at; (at = letters.indexOf(utf16('Consolas'))) >= 0;) utf16('Cortexxx').copy(letters, at);
+  fs.writeFileSync(path.join(base, 'mi fuente.ttf'), letters);
+  const damaged = path.join(base, 'rota.ttf');
+  fs.writeFileSync(damaged, 'no soy una fuente');
+  await drop(damaged);
+  await until('avisa de la fuente dañada', `/rota\\.ttf está dañado/.test(document.querySelector('.notice')?.textContent)`);
+  await drop(path.join(base, 'mi fuente.ttf'));
+  await until('fuente importada', `/Cortexxx/.test(document.querySelector('.notice')?.textContent)`);
+  await js(`document.querySelectorAll('.settings details').forEach((d) => { d.open = true; })`);
+  await js(`document.querySelector('#font').click()`);
+  await until('lista de fuentes', `document.querySelectorAll('.faces .line').length > 20`);
+  await sleep(700);
+  await shot('fuentes');
+  await js(`document.querySelector('.fonts input').focus()`);
+  await send('Input.insertText', { text: 'cortexx' });
+  await until('encuentra la importada', `document.querySelectorAll('.faces .line').length === 1`);
+  await press('Favorita: Cortexxx');
+  assert.equal(await js(`document.querySelector('.faces h3').textContent`), 'Favoritas');
+  await press('Cortexxx');
+  assert.equal((await state()).settings.style.font, 'Cortexxx');
+  await until('la vista previa usa su archivo', `[...document.fonts].some((f) => /mi fuente|Cortexxx/.test(f.family) && f.status === 'loaded' && document.querySelector('.caption span').style.fontFamily.includes(f.family.replaceAll('"', '')))`);
+  await js(`document.querySelector('#font').click()`);
+  await until('la favorita va primero', `document.querySelector('.faces .line').dataset.font === 'Cortexxx'`);
+  await shot('fuente-propia');
+  await js(`document.querySelector('#font').click()`);
+  // El MP4 dibuja la importada igual que la original, y no otra de repuesto.
+  const drawn = async (font) => {
+    const doc = await state();
+    Object.assign(doc.settings.style, { font, highlightFont: '' });
+    await js(`window.__TAURI_INTERNALS__.invoke('export_mp4', ${JSON.stringify({ doc, output })})`);
+    return String(execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-i', output, '-an', '-f', 'md5', '-']));
+  };
+  const [mine, real, other] = [await drawn('Cortexxx'), await drawn('Consolas'), await drawn('arial')];
+  assert.equal(mine, real, 'la fuente importada sale en el MP4');
+  assert.notEqual(mine, other);
+
+  // Colores favoritos.
+  await press('Texto');
+  await until('se abre la paleta', `document.querySelector('.palette .swatches')`);
+  const write = async (selector, text) => { await js(`(() => { const i = document.querySelector('${selector}'); i.focus(); i.select(); })()`); await send('Input.insertText', { text }); await key('Enter'); };
+  await write('.palette input[type=text]', '12ab9F');
+  assert.equal((await state()).settings.style.color, '#12ab9f');
+  await press('Guardar en favoritos');
+  await shot('colores');
+  await press('Usar #ffffff');
+  assert.equal((await state()).settings.style.color, '#ffffff');
+  await press('Texto');
+  await press('Borde');
+  await press('Usar #12ab9f');
+  assert.equal((await state()).settings.style.strokeColor, '#12ab9f', 'el favorito sirve para cualquier color');
+  await press('Borde');
+  await press('Fuego');
+
+  // Un sonido propio, con un segundo de silencio delante, para lo destacado y para una palabra suelta.
+  const sound = path.join(base, 'Mi golpe.mp3');
+  execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=300:d=0.4', '-af', 'adelay=1000', sound]);
+  await drop(sound);
+  await until('sonido importado', `/Sonido añadido/.test(document.querySelector('.notice')?.textContent)`);
+  await press('Ninguno');
+  await js(`[...document.querySelectorAll('.sounds label')].find((l) => l.textContent === 'Mi golpe').querySelector('input').click()`);
+  assert.deepEqual((await state()).settings.sounds, ['propio:Mi golpe']);
+  assert((await montage()).sounds.length > 0 && (await montage()).sounds.every((s) => s.id === 'propio:Mi golpe'));
+  await word(3);
+  await js(`(() => { const s = document.querySelector('.words .act select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'whoosh'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  assert.equal((await state()).words[3].sound, 'whoosh');
+  assert.equal((await montage()).sounds[0].id, 'whoosh', 'la palabra elegida suena con el suyo');
+  await js(`document.querySelector('.sounds').scrollIntoView({ block: 'center' })`);
+  await shot('sonidos');
+  await key('Escape');
+  await press('Todos');
+  assert.equal(new Set((await state()).settings.sounds).size, 13);
+  await press('Quitar Mi golpe');
+  await sleep(400);
+  assert.equal((await montage()).sounds.some((s) => s.id.startsWith('propio')), false, 'un sonido quitado deja de sonar');
+  await press('Subtítulo siguiente');
+  await until('sigue habiendo un subtítulo', `document.querySelector('.caption span')`);
+
   const before = (await state()).settings.style;
   const grip = await js(`(() => { const r = document.querySelector('.caption span').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   const mouse = (type, x, y, buttons = 1) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 });
@@ -236,11 +320,9 @@ try {
   assert(await js(`document.querySelector('video').paused`), 'arrastrar no reproduce');
 
   await press('Siguiente: Exportar');
-  await press('Todos');
   await press('Vertical');
   const vertical = await montage();
   assert(vertical.canvas[1] > vertical.canvas[0], 'forma vertical');
-  assert.equal(new Set((await state()).settings.sounds).size, 12);
   assert.equal(new Set(vertical.sounds.map((s) => s.id)).size, vertical.sounds.length, 'los sonidos se turnan');
   await shot('paso-3');
   await js(`(() => { const i = document.querySelector('#name'); i.focus(); i.select(); })()`);

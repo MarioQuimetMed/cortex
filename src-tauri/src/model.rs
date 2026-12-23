@@ -26,6 +26,9 @@ pub struct Word {
     /// Por qué está fuera del montaje; `None` si se conserva.
     pub cut: Option<CutReason>,
     pub highlight: bool,
+    /// Sonido propio al decirla, o `none` para que no suene; `None` si le toca el del turno.
+    #[serde(default)]
+    pub sound: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +241,8 @@ pub struct Settings {
     /// Segundos que se dejan antes de cada frase; `None` para usar los del ritmo.
     pub breath: Option<f64>,
     pub denoise: Denoise,
+    /// Voz más nítida: ecualizada y con las eses frenadas.
+    pub clarity: bool,
     /// Volumen parejo entre frases y al nivel de las redes.
     pub level: bool,
     pub subtitles: bool,
@@ -257,6 +262,7 @@ impl Default for Settings {
             silence: None,
             breath: None,
             denoise: Denoise::Off,
+            clarity: false,
             level: false,
             subtitles: true,
             sounds: ["pop", "bubble", "click"].map(String::from).into(),
@@ -329,6 +335,8 @@ pub struct CaptionWord {
     pub x: f64,
     pub y: f64,
     pub size: f64,
+    #[serde(skip)]
+    pub sound: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

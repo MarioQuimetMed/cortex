@@ -1,7 +1,7 @@
 //! Diseño y movimiento de los subtítulos: dónde va cada palabra y qué aspecto tiene en cada instante.
 //! La vista previa repite `pose` y `Timing` en ui/src/captions.ts; si cambia uno, cambia el otro.
 use crate::{fonts::{self, Font}, model::*};
-use std::{collections::HashMap, fs, sync::Mutex};
+use std::{collections::HashMap, fs, path::PathBuf, sync::{Arc, Mutex}};
 
 /// Tramos rectos con los que se imita cada curva en ASS y en CapCut.
 pub const STEPS: usize = 10;
@@ -20,7 +20,7 @@ pub struct Metrics {
 impl Metrics {
     fn load(font: Option<&Font>) -> Self {
         let face = font
-            .and_then(|f| fs::read(f.path()).ok())
+            .and_then(|f| fs::read(&f.path).ok())
             // Se usan durante toda la vida del programa y son muy pocas.
             .and_then(|data| ttf_parser::Face::parse(Box::leak(data.into_boxed_slice()), 0).ok());
         let em = face.as_ref().map_or(1.0, |f| f.units_per_em() as f64);
@@ -45,14 +45,14 @@ impl Metrics {
     }
 }
 
-pub fn metrics(font: Option<&'static Font>) -> &'static Metrics {
-    static LOADED: Mutex<Option<HashMap<&'static str, &'static Metrics>>> = Mutex::new(None);
+pub fn metrics(font: Option<&Font>) -> &'static Metrics {
+    static LOADED: Mutex<Option<HashMap<PathBuf, &'static Metrics>>> = Mutex::new(None);
     let mut guard = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    guard.get_or_insert_with(HashMap::new).entry(font.map_or("", |f| f.id)).or_insert_with(|| Box::leak(Box::new(Metrics::load(font))))
+    guard.get_or_insert_with(HashMap::new).entry(font.map(|f| f.path.clone()).unwrap_or_default()).or_insert_with(|| Box::leak(Box::new(Metrics::load(font))))
 }
 
 /// Fuente de una palabra: las destacadas pueden llevar la suya.
-pub fn font(style: &Style, highlight: bool) -> Option<&'static Font> {
+pub fn font(style: &Style, highlight: bool) -> Option<Arc<Font>> {
     fonts::find(if highlight && !style.highlight_font.is_empty() { &style.highlight_font } else { &style.font })
 }
 
@@ -96,7 +96,7 @@ fn wrap(items: &[(usize, f64)], space: f64, limit: f64) -> Vec<Vec<(usize, f64)>
 pub fn place(captions: &mut [Caption], canvas: [u32; 2], style: &Style) {
     let [w, h] = canvas.map(f64::from);
     let em = em(canvas, style);
-    let faces = [false, true].map(|highlight| metrics(font(style, highlight)));
+    let faces = [false, true].map(|highlight| metrics(font(style, highlight).as_deref()));
     let face = |word: &CaptionWord| faces[usize::from(word.highlight)];
     let space = em * faces[0].width(" ").max(0.2);
     let limit = w * FIT;

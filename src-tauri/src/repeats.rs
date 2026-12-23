@@ -58,7 +58,7 @@ pub fn to_words(raw: Vec<RawWord>, span_starts: &[f64]) -> Vec<Word> {
             let new_span = span_starts.iter().any(|&s| s > prev.start && s <= w.start);
             prev.phrase + usize::from(new_span || w.start - prev.end >= PHRASE_PAUSE || ends_sentence(&prev.text))
         });
-        words.push(Word { id, phrase, text: w.text, start: w.start, end: w.end, cut: None, highlight: false });
+        words.push(Word { id, phrase, text: w.text, start: w.start, end: w.end, cut: None, highlight: false, sound: None });
     }
     words
 }

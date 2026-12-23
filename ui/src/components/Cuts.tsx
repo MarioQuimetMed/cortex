@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react';
+import { AudioLines, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, clock, type Denoise, type Doc, type Hearing, type Montage, type Pace, type Project, type Settings, type Silence, type Take, type Word } from '../api';
 import type { Player } from '../player';
@@ -61,6 +61,7 @@ export function Cuts({ project, doc, montage, player, busy, hearing, onHearing, 
     return groups;
   }, [words]);
 
+  const studio = settings.denoise === 'strong' && settings.clarity && settings.level;
   const rule = settings.pace === 'off' ? null : RULES[settings.pace];
   return (
     <>
@@ -154,8 +155,13 @@ export function Cuts({ project, doc, montage, player, busy, hearing, onHearing, 
       </Group>
       {hasAudio && (
         <Group title="Voz">
-          <span title="Quita el ruido de fondo de la voz">Ruido</span>
+          <button
+            className="wide" aria-pressed={studio} title="Quita el ruido de fondo, realza la voz y deja el volumen parejo"
+            onClick={() => onSettings({ ...settings, denoise: studio ? 'off' : 'strong', clarity: !studio, level: !studio }, 'studio')}
+          ><AudioLines />Voz de estudio</button>
+          <span title="Quita el ruido de fondo de la voz">Quitar ruido</span>
           <Segmented name="denoise" label="Cuánto ruido de fondo se quita" options={DENOISE} value={settings.denoise} onChange={(denoise) => set({ denoise })} />
+          <Check label="Realzar la voz" value={settings.clarity} onChange={(clarity) => set({ clarity })} />
           <Check label="Volumen parejo" value={settings.level} onChange={(level) => set({ level })} />
         </Group>
       )}

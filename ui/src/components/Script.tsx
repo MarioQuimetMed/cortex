@@ -1,7 +1,7 @@
 import { Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
-import { Highlighter, PencilLine, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Highlighter, Music2, PencilLine, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { clock, type Word } from '../api';
+import { clock, type Sound, type Word } from '../api';
 import type { Player } from '../player';
 import { bounds, retext, type Range } from '../words';
 
@@ -10,7 +10,7 @@ interface Editing { from: number; to: number; text: string; add?: -1 | 1 }
 /** `gone`: está en una sección quitada. `picked`: está en la parte elegida en la línea de tiempo. */
 export type ScriptWord = Word & { gone?: boolean; picked?: boolean };
 interface Props {
-  words: ScriptWord[]; player: Player; finding: boolean;
+  words: ScriptWord[]; player: Player; finding: boolean; sounds: Sound[];
   range: Range | null; onRange: (r: Range | null) => void;
   onEdit: (edit: (words: Word[]) => Word[]) => void; onRemove: (r: Range) => void; onCloseFind: () => void;
 }
@@ -21,10 +21,10 @@ const plain = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCa
 export const isRemoved = (words: Props['words']) => words.every((w) => w.cut || w.gone);
 const toggleHighlight = (from: number, to: number) => (words: Word[]) => {
   const remove = words.slice(from, to + 1).every((w) => w.highlight);
-  return words.map((w, i) => (i < from || i > to ? w : { ...w, highlight: !remove }));
+  return words.map((w, i) => (i < from || i > to ? w : { ...w, highlight: !remove, sound: remove ? null : w.sound }));
 };
 
-export function Script({ words, player, finding, range, onRange, onEdit, onRemove, onCloseFind }: Props) {
+export function Script({ words, player, finding, sounds, range, onRange, onEdit, onRemove, onCloseFind }: Props) {
   const list = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   /** Última palabra elegida: las flechas siguen desde ahí aunque ya no haya nada elegido. */
@@ -61,6 +61,11 @@ export function Script({ words, player, finding, range, onRange, onEdit, onRemov
   };
 
   const highlight = (r: Range) => onEdit(toggleHighlight(...bounds(r)));
+  const voice = (r: Range, sound: string) => {
+    const [from, to] = bounds(r);
+    if (sound && sound !== 'none') player.playSound(sound);
+    onEdit((all) => all.map((w, i) => (i < from || i > to ? w : { ...w, sound: sound || null })));
+  };
   const correct = (r: Range) => {
     const [from, end] = bounds(r);
     // Se escribe de una vez, pero sin salir de la frase.
@@ -92,7 +97,7 @@ export function Script({ words, player, finding, range, onRange, onEdit, onRemov
   }, [words, player, editing]);
 
   const keys = (e: React.KeyboardEvent) => {
-    if (editing !== null || e.ctrlKey || e.altKey || (e.target as HTMLElement).matches('button')) return;
+    if (editing !== null || e.ctrlKey || e.altKey || (e.target as HTMLElement).matches('button, select')) return;
     const at = Math.min(last.current, words.length - 1);
     const row = phrases.findIndex((p) => at >= p.from && at < p.from + p.words.length);
     const actions: Record<string, () => void> = {
@@ -230,9 +235,16 @@ export function Script({ words, player, finding, range, onRange, onEdit, onRemov
             );
           })}
           {picked && (
-            <div ref={menu} className="act" role="toolbar" aria-label="Palabras elegidas" onClick={() => list.current?.focus()} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+            <div ref={menu} className="act" role="toolbar" aria-label="Palabras elegidas" onClick={(e) => { if (!(e.target as HTMLElement).closest('label')) list.current?.focus(); }} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
               <button onClick={() => onRemove(range!)} title="También con Supr">{isRemoved(picked) ? <RotateCcw /> : <Trash2 />}{isRemoved(picked) ? 'Recuperar' : 'Quitar'}</button>
               <button onClick={() => highlight(range!)} title="También con D"><Highlighter />{picked.every((w) => w.highlight) ? 'No destacar' : 'Destacar'}</button>
+              <label title="Sonido de esta palabra">
+                <Music2 />
+                <select aria-label="Sonido de esta palabra" value={picked.every((w) => w.sound === picked[0]!.sound) ? picked[0]!.sound ?? '' : ''} onChange={(e) => voice(range!, e.target.value)}>
+                  <option value="">Sonido: por turnos</option><option value="none">Sin sonido</option>
+                  {sounds.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </label>
               <button onClick={() => correct(range!)} title="También con doble clic"><PencilLine />Corregir</button>
               <button onClick={() => add(range!, -1)} aria-label="Añadir palabra antes" title="Añadir palabra antes"><Plus />Añadir antes</button>
               <button onClick={() => add(range!, 1)} aria-label="Añadir palabra después" title="Añadir palabra después"><Plus />Añadir después</button>
@@ -270,6 +282,7 @@ const Phrase = memo(function Phrase({ from, words, range, editing, matched, play
           const names = ['word'];
           if (w.cut || w.gone) names.push('cut');
           if (w.highlight) names.push('highlight');
+          if (w.sound && w.sound !== 'none') names.push('sounds');
           if (inRange(i, range) || w.picked) names.push('selected');
           if (matched?.has(i)) names.push('match');
           const state = [(w.cut || w.gone) && 'quitada', w.highlight && 'destacada'].filter(Boolean).join(', ');

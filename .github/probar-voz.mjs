@@ -24,6 +24,27 @@ try {
   };
   const text = (words) => words.map((w) => w.text).join(' ');
   await call('download_model', { model: 'fast' });
+  // Limpieza: la misma voz con mucho ruido debe volver a parecerse a la original, y en el mismo instante.
+  const read = (file) => new Float32Array(new Uint8Array(execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-i', file, '-ac', '1', '-ar', '48000', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 })).buffer);
+  const noisy = path.join(base, 'ruido.mkv');
+  execFileSync('src-tauri/bin/ffmpeg.exe', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=360x640:r=30', '-i', wav, '-f', 'lavfi', '-i', 'anoisesrc=c=pink:a=0.1:r=48000',
+    '-filter_complex', '[1:a]aresample=48000[v];[v][2:a]amix=inputs=2:duration=first:normalize=0[a]', '-map', '0:v', '-map', '[a]', '-c:a', 'pcm_s16le', '-shortest', '-pix_fmt', 'yuv420p', noisy]);
+  /** Decibelios entre la voz original y todo lo demás. */
+  const quality = (file) => {
+    const [clean, found] = [read(wav), read(file)];
+    const n = Math.min(clean.length, found.length);
+    let [same, own, all] = [0, 0, 0];
+    for (let i = 0; i < n; i++) { same += clean[i] * found[i]; own += clean[i] ** 2; all += found[i] ** 2; }
+    const voice = same ** 2 / own;
+    return 10 * Math.log10(voice / (all - voice));
+  };
+  await call('create_project', { paths: [noisy], language: 'en', model: 'fast', names: '' });
+  const { defaults } = await call('app_info', {});
+  const cleaned = await call('prepare_voice', { settings: { ...defaults, denoise: 'strong' } });
+  const [was, now] = [quality(noisy), quality(cleaned.replace(/mp4$/, 'wav'))];
+  console.log(`voz con ruido: ${was.toFixed(1)} dB; limpia: ${now.toFixed(1)} dB`);
+  assert(now > was + 6 && now > 10, 'la voz sale limpia');
+  await call('prepare_voice', { settings: { ...defaults, denoise: 'strong', clarity: true, level: true } });
   const project = await call('create_project', { paths: [video], language: 'auto', model: 'fast', names: 'CapCut' });
   console.log(project.language, text(project.words));
   assert.equal(project.language, 'en', 'reconoce el idioma');

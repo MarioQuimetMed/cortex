@@ -94,6 +94,24 @@ struct Recent {
 
 #[tauri::command]
 fn app_info(app: AppHandle, state: AppState) -> Result<Value> {
+    for folder in fonts::folders() {
+        let _ = app.asset_protocol_scope().allow_directory(folder, false);
+    }
+    Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "capcut": capcut::projects_folder().is_some(),
+        "models": whisper::MODELS.iter().map(|m| json!({ "id": m.id, "size": m.size, "ready": m.ready() })).collect::<Vec<_>>(),
+        // El resto llega con `list_fonts`: la primera vez hay que recorrer las carpetas.
+        "fonts": fonts::base(),
+        "sounds": sounds(&app)?,
+        "accent": accent_color(),
+        "defaults": default_settings(),
+        "pending": std::mem::take(&mut *state.pending.lock().unwrap()),
+    }))
+}
+
+/// Los de Cortex y los propios, cada uno con su archivo para escucharlo en la ventana.
+fn sounds(app: &AppHandle) -> Result<Vec<Value>> {
     let folder = ffmpeg::data_dir().join("sfx");
     fs::create_dir_all(&folder).map_err(|e| format!("No se pudo crear la carpeta de datos: {e}"))?;
     let mut sounds = vec![];
@@ -102,19 +120,53 @@ fn app_info(app: AppHandle, state: AppState) -> Result<Value> {
         if !path.exists() {
             sfx::write_wav(&path, &sfx::samples(s), 1)?;
         }
-        allow(&app, &path);
-        sounds.push(json!({ "id": s.id, "label": s.label, "path": path }));
+        allow(app, &path);
+        sounds.push(json!({ "id": s.id, "label": s.label, "path": path, "own": false }));
     }
-    Ok(json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "capcut": capcut::projects_folder().is_some(),
-        "models": whisper::MODELS.iter().map(|m| json!({ "id": m.id, "size": m.size, "ready": m.ready() })).collect::<Vec<_>>(),
-        "fonts": fonts::available(),
-        "sounds": sounds,
-        "accent": accent_color(),
-        "defaults": default_settings(),
-        "pending": std::mem::take(&mut *state.pending.lock().unwrap()),
-    }))
+    for id in sfx::own() {
+        let Some(path) = sfx::own_file(&id) else { continue };
+        allow(app, &path);
+        sounds.push(json!({ "id": id, "label": sfx::label(&id), "path": path, "own": true }));
+    }
+    Ok(sounds)
+}
+
+/// Todas las fuentes que se pueden usar.
+#[tauri::command]
+async fn list_fonts() -> Result<Vec<Arc<fonts::Font>>> {
+    background(|| Ok(fonts::all())).await
+}
+
+/// Añade las que puede y devuelve sus nombres. Falla con la primera que no sirva, pero las demás quedan.
+#[tauri::command]
+async fn import_fonts(paths: Vec<PathBuf>) -> Result<Vec<String>> {
+    background(move || each(&paths, |p| fonts::import(p).map(|f| f.id.clone()))).await
+}
+
+#[tauri::command]
+fn remove_font(id: String) -> Result<()> {
+    fonts::remove(&id)
+}
+
+#[tauri::command]
+fn list_sounds(app: AppHandle) -> Result<Vec<Value>> {
+    sounds(&app)
+}
+
+#[tauri::command]
+async fn import_sounds(paths: Vec<PathBuf>) -> Result<Vec<String>> {
+    background(move || each(&paths, |p| sfx::import(p))).await
+}
+
+#[tauri::command]
+fn remove_sound(id: String) -> Result<()> {
+    sfx::remove(&id)
+}
+
+/// Intenta con todos los archivos antes de avisar del primero que falló.
+fn each(paths: &[PathBuf], work: impl Fn(&Path) -> Result<String>) -> Result<Vec<String>> {
+    let done: Vec<_> = paths.iter().map(|p| work(p)).collect();
+    done.into_iter().collect()
 }
 
 /// Color de énfasis elegido en Windows.
@@ -332,6 +384,8 @@ fn save_project(state: AppState, id: String, doc: Doc) -> Result<()> {
     })
 }
 
+const VOICE: &str = "Limpiando la voz";
+
 /// Video para la vista previa con la voz limpia, o `None` si basta el original.
 #[tauri::command]
 async fn prepare_voice(app: AppHandle, state: AppState<'_>, settings: Settings) -> Result<Option<PathBuf>> {
@@ -340,9 +394,7 @@ async fn prepare_voice(app: AppHandle, state: AppState<'_>, settings: Settings) 
     background(move || {
         let _turn = turn;
         let project = with_current(&shared, |p| Ok(p.clone()))?;
-        let path = voice::preview(&project, &settings, &project_dir(&project.id)?, &shared.cancel, |p| {
-            report(&app, "Limpiando la voz", 0.5 + p * 0.5);
-        })?;
+        let path = voice::preview(&project, &settings, &project_dir(&project.id)?, &shared.cancel, &|p| report(&app, VOICE, p))?;
         if let Some(path) = &path {
             allow(&app, path);
         }
@@ -446,7 +498,7 @@ fn prepare(shared: &Shared, doc: &Doc) -> Result<(Project, Montage)> {
 }
 
 #[tauri::command]
-async fn export_capcut(state: AppState<'_>, doc: Doc) -> Result<Value> {
+async fn export_capcut(app: AppHandle, state: AppState<'_>, doc: Doc) -> Result<Value> {
     let shared = state.inner().clone();
     let turn = Turn::take(&shared)?;
     background(move || {
@@ -454,7 +506,7 @@ async fn export_capcut(state: AppState<'_>, doc: Doc) -> Result<Value> {
         let root = capcut::projects_folder().ok_or("No se encontró CapCut Desktop. Instálalo, ábrelo una vez y vuelve a exportar.")?;
         let (project, montage) = prepare(&shared, &doc)?;
         let settings = doc.settings;
-        let voice = voice::audio(&project, &settings, &project_dir(&project.id)?, &shared.cancel)?;
+        let voice = voice::audio(&project, &settings, &project_dir(&project.id)?, &shared.cancel, &|p| report(&app, VOICE, p))?;
         let folder = capcut::write(
             &root,
             capcut::Draft {
@@ -484,7 +536,7 @@ async fn export_mp4(app: AppHandle, state: AppState<'_>, doc: Doc, output: PathB
             return Err("Elige otro nombre: ese es el video original.".into());
         }
         let folder = project_dir(&project.id)?;
-        let voice = voice::audio(&project, &settings, &folder, &shared.cancel)?;
+        let voice = voice::audio(&project, &settings, &folder, &shared.cancel, &|p| report(&app, VOICE, p))?;
         let work = folder.join("exportacion");
         let job = render::Job {
             source: Path::new(&project.source),
@@ -598,11 +650,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(shared)
         .setup(|_| {
+            std::thread::spawn(fonts::all); // para que la lista ya esté cuando se abra
             std::thread::spawn(|| std::env::current_exe().map(|exe| update::clean(&exe)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
+            app_info, list_fonts, import_fonts, remove_font, list_sounds, import_sounds, remove_sound, show_window, list_projects, delete_project, open_project, create_project, compute, save_project,
             prepare_voice, mark_fillers, mark_repeats, find_takes, transcribe_again, rename_project, auto_highlight, download_model, cancel,
             export_capcut, export_mp4, export_srt, check_update, install_update, reveal, licenses
         ])

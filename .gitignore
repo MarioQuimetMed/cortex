@@ -4,6 +4,7 @@ dist/
 Cortex.exe
 src-tauri/gen/
 src-tauri/bin/ffmpeg.exe
+src-tauri/bin/voz.onnx
 /samples/
 workspace/
 exports/

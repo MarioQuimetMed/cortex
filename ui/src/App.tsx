@@ -15,9 +15,11 @@ import { Looks } from './components/Looks';
 import { Preview } from './components/Preview';
 import { isRemoved, Script, type ScriptWord } from './components/Script';
 import { SectionBar } from './components/SectionBar';
+import { Sounds } from './components/Sounds';
 import { Splitter, usePanelSize } from './components/Splitter';
 import { Start } from './components/Start';
 import { Timeline } from './components/Timeline';
+import { load } from './fonts';
 import { useHistory } from './history';
 import { EMPTY, Player } from './player';
 import { chosen, edit, place, restore, toView, whole, wordSpan, type Span } from './sections';
@@ -32,6 +34,9 @@ type Step = (typeof STEPS)[number][0];
 /** Desde este ancho, los ajustes tienen su propia columna. */
 const WIDE = 980;
 const EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi'];
+const FONTS = ['ttf', 'otf', 'ttc'];
+const AUDIO = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wma'];
+const kind = (path: string) => path.split('.').pop()!.toLowerCase();
 const MOST = 100;
 const player = new Player();
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -141,10 +146,47 @@ export function App() {
     if (p) { setQueue(null); show(p); }
   }, [run, show, downloadModel]);
 
-  /** Un video se abre directamente; con varios, primero se elige el orden. */
-  const receive = useCallback((paths: string[]) => {
+  const addFonts = useCallback(async (paths: string[]): Promise<string[]> => {
+    let added: string[] = [];
+    try { added = await api.importFonts(paths); } catch (e) { fail(e); }
+    const fonts = await api.fonts();
+    setInfo((i) => i && { ...i, fonts });
+    const unread = (await Promise.all(fonts.filter((f) => added.includes(f.id)).map(async (f) => ((await load(f)) ? null : f.label)))).filter(Boolean);
+    if (unread.length) setNotice({ kind: 'error', text: `${unread.join(', ')}: la vista previa no puede dibujar esta fuente. En el MP4 puede verse distinta.` });
+    return added;
+  }, [fail]);
+  const addSounds = useCallback(async (paths: string[]): Promise<string[]> => {
+    let added: string[] = [];
+    try { added = await api.importSounds(paths); } catch (e) { fail(e); }
+    const sounds = await api.sounds();
+    player.sounds = new Map(sounds.map((s) => [s.id, fileUrl(s.path)])); // para poder oírlo ya
+    setInfo((i) => i && { ...i, sounds });
+    return added;
+  }, [fail]);
+  const pickFonts = async () => {
+    const paths = await pickFile({ title: 'Importar fuentes', multiple: true, filters: [{ name: 'Fuentes', extensions: FONTS }] });
+    return paths ? (await addFonts(paths))[0] : undefined;
+  };
+  const pickSounds = async () => {
+    const paths = await pickFile({ title: 'Añadir sonidos', multiple: true, filters: [{ name: 'Audio y video', extensions: [...AUDIO, ...EXTENSIONS] }] });
+    return paths ? addSounds(paths) : [];
+  };
+  const removeFont = async (id: string) => {
+    try { await api.removeFont(id); const fonts = await api.fonts(); setInfo((i) => i && { ...i, fonts }); } catch (e) { fail(e); }
+  };
+  const removeSound = async (id: string) => {
+    try { await api.removeSound(id); const sounds = await api.sounds(); setInfo((i) => i && { ...i, sounds }); } catch (e) { fail(e); }
+  };
+
+  /** Un video se abre directamente; con varios, primero se elige el orden. Las fuentes y los sonidos se añaden a los de Cortex. */
+  const receive = useCallback((all: string[]) => {
+    const [fonts, sounds] = [FONTS, AUDIO].map((list) => all.filter((p) => list.includes(kind(p)))) as [string[], string[]];
+    const count = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
+    if (fonts.length) void addFonts(fonts).then((a) => { if (a.length) setNotice({ kind: 'done', text: `${count(a.length, 'Fuente añadida', 'fuentes añadidas')}: ${a.join(', ')}. Elígela en el paso Estilo.` }); });
+    if (sounds.length) void addSounds(sounds).then((a) => { if (a.length) setNotice({ kind: 'done', text: `${count(a.length, 'Sonido añadido', 'sonidos añadidos')}. Márcalo en el paso Estilo.` }); });
+    const paths = all.filter((p) => !fonts.includes(p) && !sounds.includes(p));
     if (running.current || !paths.length) return;
-    const videos = paths.filter((p) => EXTENSIONS.includes(p.split('.').pop()!.toLowerCase()));
+    const videos = paths.filter((p) => EXTENSIONS.includes(kind(p)));
     if (videos.length < paths.length) {
       setNotice({ kind: 'error', text: `${videos.length ? 'Algunos archivos no son videos compatibles y no se añadieron.' : 'Ese archivo no es un video compatible.'} Usa MP4, MOV, MKV, WebM o AVI.` });
     } else setNotice(null);
@@ -153,11 +195,11 @@ export function App() {
     if (!before && videos.length === 1) return void create(videos);
     const order = new Intl.Collator('es', { numeric: true });
     const added = [...new Set(videos)].filter((v) => !before?.includes(v)).sort((a, b) => order.compare(fileName(a), fileName(b)));
-    const all = [...(before ?? []), ...added];
-    if (all.length > MOST) setNotice({ kind: 'error', text: `Se pueden unir hasta ${MOST} videos a la vez. Se quitaron los últimos.` });
+    const ordered = [...(before ?? []), ...added];
+    if (ordered.length > MOST) setNotice({ kind: 'error', text: `Se pueden unir hasta ${MOST} videos a la vez. Se quitaron los últimos.` });
     player.stop();
-    setQueue(all.slice(0, MOST));
-  }, [create]);
+    setQueue(ordered.slice(0, MOST));
+  }, [create, addFonts, addSounds]);
 
   const pick = useCallback(async () => {
     const paths = await pickFile({ title: 'Abrir uno o varios videos', multiple: true, filters: [{ name: 'Videos', extensions: EXTENSIONS }] });
@@ -197,6 +239,8 @@ export function App() {
       localStorage.setItem('version', i.version);
       if (before && before !== i.version) setNotice({ kind: 'done', text: `Cortex se actualizó a la versión ${i.version}.` });
       receive(i.pending);
+      // Recorrer todas las fuentes de la computadora puede tardar un par de segundos.
+      api.fonts().then((fonts) => setInfo((now) => now && { ...now, fonts }), fail);
       // En segundo plano y sin quejarse: sin internet Cortex funciona igual.
       api.checkUpdate().then((found) => {
         setUpdate(found);
@@ -238,9 +282,9 @@ export function App() {
 
   // Voz limpia: el motor prepara otra copia del video y la vista previa cambia a ella sin perder el punto.
   const [voice, setVoice] = useState<{ key: string; file: string | null }>({ key: '', file: null });
-  const { denoise = 'off', level = false } = doc?.settings ?? {};
-  const cleans = Boolean(project?.media.hasAudio) && (denoise !== 'off' || level);
-  const voiceKey = cleans ? `${project!.id} ${denoise} ${level}` : '';
+  const { denoise = 'off', clarity = false, level = false } = doc?.settings ?? {};
+  const cleans = Boolean(project?.media.hasAudio) && (denoise !== 'off' || clarity || level);
+  const voiceKey = cleans ? `${project!.id} ${denoise} ${clarity} ${level}` : '';
   const wantedVoice = useRef(voiceKey);
   wantedVoice.current = voiceKey;
   const cleaning = useRef<string | null>(null);
@@ -275,6 +319,7 @@ export function App() {
   const font = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.font) ?? info?.fonts[0], [info, doc]);
 
   const highlightFont = useMemo(() => info?.fonts.find((f) => f.id === doc?.settings.style.highlightFont), [info, doc]);
+  useEffect(() => { void load(font); void load(highlightFont); }, [font, highlightFont]);
   const duration = project?.media.duration ?? 0;
   const sections = useMemo(() => (doc?.edits.length ? doc.edits : whole(duration)), [doc?.edits, duration]);
   const editSections = useCallback((edits: Section[], key?: string) => change((d) => ({ ...d, edits }), key), [change]);
@@ -491,7 +536,7 @@ export function App() {
       ) : (
         <>
           <div className={`desk ${wide ? 'wide-desk' : ''}`}>
-            <Script words={scriptWords} player={player} finding={finding} range={range} onRange={selectWords} onEdit={editWords} onRemove={removeWords} onCloseFind={() => setFinding(false)} />
+            <Script words={scriptWords} player={player} finding={finding} sounds={info.sounds} range={range} onRange={selectWords} onEdit={editWords} onRemove={removeWords} onCloseFind={() => setFinding(false)} />
             <Splitter panel={wide ? column : side} axis="x" label="Ancho del guion" />
             <div className="side" style={{ width: wide ? side.size + column.size + 5 : side.size }}>
               {montage ? (
@@ -508,14 +553,18 @@ export function App() {
                     />
                   )}
                   {step === 'style' && (
+                    <>
                     <Looks
                       info={info} settings={doc.settings} words={doc.words} onSettings={changeSettings} onHighlight={() => void autoHighlight()}
-                      onClear={() => editWords((words) => words.map((w) => (w.highlight ? { ...w, highlight: false } : w)))}
+                      onClear={() => editWords((words) => words.map((w) => (w.highlight ? { ...w, highlight: false, sound: null } : w)))}
+                      onImportFont={pickFonts} onRemoveFont={(f) => void removeFont(f.id)}
                     />
+                    <Sounds info={info} settings={doc.settings} onSettings={changeSettings} onTry={player.playSound} onImport={pickSounds} onRemove={(id) => void removeSound(id)} />
+                    </>
                   )}
                   {step === 'export' && (
                     <Finish
-                      info={info} settings={doc.settings} name={project.name} ready={canExport} onSettings={changeSettings} onTry={player.playSound} onRename={(name) => void rename(name)}
+                      info={info} settings={doc.settings} name={project.name} ready={canExport} onSettings={changeSettings} onRename={(name) => void rename(name)}
                       onCapcut={() => void exportCapcut()} onMp4={() => void exportMp4()} onSrt={() => void exportSrt()}
                     />
                   )}

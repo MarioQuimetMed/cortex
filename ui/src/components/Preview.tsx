@@ -2,6 +2,7 @@ import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { clock, fileUrl, type Font, type Montage, type Project, type Settings, type Style } from '../api';
 import { lit, pose } from '../captions';
+import { family } from '../fonts';
 import type { Player } from '../player';
 
 interface Props {
@@ -150,7 +151,7 @@ export function Preview({ project, file, settings, montage, font, highlightFont,
                 const size = w.size * ratio;
                 return (
                   <span key={i} style={{
-                    fontSize: size, fontFamily: `"${face?.css ?? 'Segoe UI'}"`, fontWeight: face?.weight,
+                    fontSize: size, fontFamily: family(face),
                     WebkitTextStroke: style.stroke ? `${size * 0.14 * style.stroke}px ${style.strokeColor}` : undefined,
                   } as CSSProperties}>{w.text}</span>
                 );

@@ -1,6 +1,7 @@
 pub mod app;
 pub mod capcut;
 pub mod captions;
+pub mod clean;
 pub mod ffmpeg;
 pub mod fillers;
 pub mod fonts;

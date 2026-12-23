@@ -1,4 +1,4 @@
-use cortex_lib::{capcut, captions, ffmpeg, fillers, join, model::*, names, render, repeats::*, sfx, speech, timeline::*, update, voice};
+use cortex_lib::{capcut, captions, ffmpeg, fillers, fonts, join, model::*, names, render, repeats::*, sfx, speech, timeline::*, update, voice};
 use std::path::Path;
 
 /// Cada palabra dura 0,3 s y cada frase va seguida de 1 s de silencio.
@@ -129,7 +129,7 @@ fn proyecto_de_capcut_coherente() {
     let montage = build_montage(&words, &speech, &media, &settings, &[], &[]);
     let draft = capcut::build(&capcut::Draft {
         name: "x", media: &media, montage: &montage, settings: &settings, video: Path::new("C:\\a\\v.mp4"), voice: None,
-        sounds: ["pop", "bubble"].iter().map(|id| (format!("C:\\a\\{id}.wav").into(), sfx::find(id).unwrap())).collect(),
+        sounds: ["pop", "bubble"].iter().map(|id| capcut::Sound { id: id.to_string(), label: sfx::label(id), path: format!("C:\\a\\{id}.wav").into(), seconds: 0.14 }).collect(),
     });
     let tracks = draft["tracks"].as_array().unwrap();
     assert_eq!(tracks.iter().map(|t| t["type"].as_str().unwrap()).collect::<Vec<_>>(), ["video", "text", "audio"]);
@@ -420,7 +420,7 @@ fn volumen_parejo_acerca_las_frases_y_no_sube_las_pausas() {
     let settings = Settings { level: true, ..Default::default() };
     let mut samples = phrases(&[0.05, 0.12, 0.05, 0.12]);
     let before = samples.clone();
-    voice::process(&mut samples, &settings, &Default::default());
+    voice::process(&mut samples, &settings, &Default::default(), &|_| {}).unwrap();
     assert_eq!(samples.len(), before.len());
     let rms = |s: &[f32], from: f64| {
         let part = &s[(from * 96_000.0) as usize..((from + 0.5) * 96_000.0) as usize];
@@ -443,12 +443,45 @@ fn el_volumen_se_mide_como_en_la_norma() {
 #[test]
 fn sin_voz_o_sin_ajustes_el_audio_no_cambia() {
     let mut silence = vec![0.0; 96_000];
-    voice::process(&mut silence, &Settings { level: true, denoise: Denoise::Strong, ..Default::default() }, &Default::default());
+    voice::process(&mut silence, &Settings { level: true, denoise: Denoise::Strong, ..Default::default() }, &Default::default(), &|_| {}).unwrap();
     assert!(silence.iter().all(|s| s.abs() < 1e-4));
     let mut samples = phrases(&[0.3]);
     let before = samples.clone();
-    voice::process(&mut samples, &Settings::default(), &Default::default());
+    voice::process(&mut samples, &Settings::default(), &Default::default(), &|_| {}).unwrap();
     assert_eq!(samples, before);
+}
+#[test]
+fn quitar_ruido_lo_quita_tambien_en_un_audio_largo_y_no_lo_mueve() {
+    // Bastante largo para que se reparta entre varios hilos.
+    let mut seed = 1u32;
+    let mut samples: Vec<f32> = (0..40 * 48_000).flat_map(|_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        [(seed as f32 / u32::MAX as f32 - 0.5) * 0.1; 2]
+    }).collect();
+    let before = samples.clone();
+    let started = std::time::Instant::now();
+    let last = std::sync::Mutex::new(0.0);
+    let settings = Settings { denoise: Denoise::Strong, ..Default::default() };
+    voice::process(&mut samples, &settings, &Default::default(), &|p| *last.lock().unwrap() = p).unwrap();
+    println!("40 s limpios en {:.1} s", started.elapsed().as_secs_f64());
+    assert_eq!(samples.len(), before.len());
+    assert!(*last.lock().unwrap() > 0.8 && *last.lock().unwrap() <= 1.0);
+    let power = |s: &[f32]| s.iter().map(|v| (v * v) as f64).sum::<f64>();
+    let skip = 2 * 96_000;
+    assert!(power(&samples[skip..]) < power(&before[skip..]) / 1000.0, "{} {}", power(&samples[skip..]), power(&before[skip..]));
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(voice::process(&mut samples, &settings, &cancelled, &|_| {}).unwrap_err(), ffmpeg::CANCELLED);
+}
+#[test]
+fn realzar_la_voz_cambia_el_color_y_no_el_volumen() {
+    let gain = |frequency: f32| {
+        let mut samples: Vec<f32> = (0..96_000).flat_map(|i| [(i as f32 * frequency * std::f32::consts::TAU / 48_000.0).sin() * 0.2; 2]).collect();
+        voice::process(&mut samples, &Settings { clarity: true, ..Default::default() }, &Default::default(), &|_| {}).unwrap();
+        let tail = &samples[96_000..];
+        20.0 * ((tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt() / (0.2 / 2f32.sqrt())).log10()
+    };
+    assert!(gain(30.0) < -12.0, "golpes graves: {}", gain(30.0));
+    assert!(gain(280.0) < -1.5 && gain(1000.0).abs() < 1.5 && gain(3500.0) > 2.0, "{} {} {}", gain(280.0), gain(1000.0), gain(3500.0));
 }
 #[test]
 fn el_limitador_frena_sin_tocar_lo_que_cabe() {
@@ -748,12 +781,53 @@ fn los_sonidos_se_turnan_y_no_se_pisan() {
     assert!(more.len() > 3 && more.windows(2).all(|w| w[1].at - w[0].at >= 0.2), "{more:?}");
     settings.sounds.clear();
     assert!(build(&settings).sounds.is_empty());
+    // Una palabra con su propio sonido suena aunque no haya otros y aunque no esté destacada; con `none`, nunca.
+    let count = words.len();
+    let with = |own: &[(usize, &str)], sounds: &[&str]| {
+        let mut words = words.clone();
+        for (i, id) in own {
+            words[*i].sound = Some(id.to_string());
+        }
+        let settings = Settings { sounds: sounds.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        build_montage(&words, &speech, &media, &settings, &[], &[]).sounds.into_iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    let plain = (0..count).find(|&i| !words[i].highlight).unwrap();
+    let marked = (0..count).find(|&i| words[i].highlight).unwrap();
+    assert_eq!(with(&[(plain, "whoosh")], &[]), ["whoosh"]);
+    assert_eq!(with(&[(marked, "whoosh")], &["ding"]), ["whoosh", "ding", "ding"]);
+    assert_eq!(with(&[(marked, "none")], &["ding", "snap"]), ["ding", "snap"]);
+    assert_eq!(with(&[(marked, "propio:..\\fuera")], &[]), [""; 0]);
     for sound in &sfx::SOUNDS {
         let samples = sfx::samples(sound);
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!((0.1..=1.0).contains(&peak), "{}: {peak}", sound.id);
         assert!(samples[samples.len() - 1].abs() < 0.02, "{} termina de golpe", sound.id);
     }
+}
+#[test]
+fn un_sonido_importado_empieza_a_sonar_ya_y_no_se_alarga() {
+    let tone = |seconds: usize| (0..seconds * 48_000).map(|i| (i as f32 * 0.05).sin() * 0.1);
+    let quiet = || std::iter::repeat_n(0.0001f32, 48_000);
+    let short = sfx::trim(quiet().chain(tone(1)).chain(quiet()).collect()).unwrap();
+    assert!((48_000..50_000).contains(&short.len()), "{}", short.len());
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!((peak(&short) - 0.8).abs() < 0.01 && peak(&short[..480]) > 0.7 && short[short.len() - 1].abs() < 0.01);
+    assert_eq!(sfx::trim(tone(20).collect()).unwrap().len(), 8 * 48_000);
+    assert!(sfx::trim(vec![0.0; 1000]).is_none() && sfx::trim(vec![]).is_none());
+}
+#[test]
+fn las_fuentes_de_windows_se_encuentran_por_su_nombre() {
+    let all = fonts::all();
+    assert!(all.len() > 20 && all.windows(2).all(|p| p[0].label.to_lowercase() <= p[1].label.to_lowercase()));
+    let ids: std::collections::HashSet<_> = all.iter().map(|f| &f.id).collect();
+    assert_eq!(ids.len(), all.len(), "cada una con su nombre");
+    // Los proyectos guardados usan estos nombres.
+    assert_eq!(fonts::find("arial-bold").unwrap().name, "Arial Bold");
+    assert_eq!(fonts::find("Consolas").unwrap().path.file_name().unwrap().to_ascii_lowercase(), "consola.ttf");
+    assert!(!fonts::find("Consolas").unwrap().partial && !ids.iter().any(|id| id.contains("Wingdings")));
+    // Si ya no está, se usa la primera en vez de fallar.
+    assert_eq!(fonts::find("Una que se quitó").unwrap().id, fonts::base()[0].id);
+    assert!(fonts::import(Path::new("C:\\Windows\\notepad.exe")).is_err());
 }
 #[test]
 fn abre_ajustes_con_un_solo_sonido() {

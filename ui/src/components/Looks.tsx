@@ -1,12 +1,15 @@
 import { WandSparkles, X } from 'lucide-react';
-import { useState, type CSSProperties } from 'react';
-import type { Animation, AppInfo, Settings, Style, Word } from '../api';
+import { useEffect, useState, type CSSProperties } from 'react';
+import type { Animation, AppInfo, Font, Settings, Style, Word } from '../api';
 import { PRESETS, presetOf } from '../captions';
+import { family, load } from '../fonts';
+import { Colors } from './Colors';
 import { Check, Group, percent, Slider } from './controls';
+import { FontPicker } from './FontPicker';
 
 interface Props {
   info: AppInfo; settings: Settings; words: Word[]; onSettings: (s: Settings, key: string) => void;
-  onHighlight: () => void; onClear: () => void;
+  onHighlight: () => void; onClear: () => void; onImportFont: () => Promise<string | undefined>; onRemoveFont: (font: Font) => void;
 }
 interface Own { name: string; style: Style }
 
@@ -23,11 +26,12 @@ const EXITS: [Animation, string][] = [
 /** Muestra de un estilo con sus propias letras y colores. */
 function Sample({ info, look }: { info: AppInfo; look: Omit<Style, 'size' | 'positionX' | 'positionY'> }) {
   const face = (id: string) => info.fonts.find((f) => f.id === id) ?? info.fonts[0];
+  const [normal, marked] = [face(look.font), face(look.highlightFont || look.font)];
+  useEffect(() => { void load(normal); void load(marked); }, [normal, marked]);
   const text = (highlight: boolean): CSSProperties => {
-    const font = face(highlight && look.highlightFont ? look.highlightFont : look.font);
     const size = 13 * (highlight ? Math.min(1.8, look.highlightScale) : 1);
     return {
-      fontFamily: `"${font?.css}"`, fontWeight: font?.weight, fontSize: size, color: highlight ? look.highlightColor : look.color,
+      fontFamily: family(highlight ? marked : normal), fontSize: size, color: highlight ? look.highlightColor : look.color,
       WebkitTextStroke: look.stroke ? `${size * 0.14 * look.stroke}px ${look.strokeColor}` : undefined,
       textShadow: highlight && look.glow ? `0 0 ${size * 0.4 * look.glow}px ${look.glowColor}, 0 0 ${size * look.glow}px ${look.glowColor}` : undefined,
     };
@@ -43,7 +47,7 @@ function Sample({ info, look }: { info: AppInfo; look: Omit<Style, 'size' | 'pos
 const stored = (): Own[] => { try { return JSON.parse(localStorage.getItem('styles') ?? '[]') as Own[]; } catch { return []; } };
 
 /** Paso 2: cómo se ven los subtítulos. */
-export function Looks({ info, settings, words, onSettings, onHighlight, onClear }: Props) {
+export function Looks({ info, settings, words, onSettings, onHighlight, onClear, onImportFont, onRemoveFont }: Props) {
   const { style } = settings;
   const setStyle = (patch: Partial<Style>) => onSettings({ ...settings, style: { ...style, ...patch } }, Object.keys(patch)[0]!);
   const use = (patch: Partial<Style>) => onSettings({ ...settings, subtitles: true, style: { ...style, ...patch } }, 'preset');
@@ -60,9 +64,7 @@ export function Looks({ info, settings, words, onSettings, onHighlight, onClear 
   const active = settings.subtitles && mine === undefined ? presetOf(style) : '';
   const highlighted = words.filter((w) => w.highlight && !w.cut).length;
 
-  const color = (key: 'color' | 'highlightColor' | 'strokeColor' | 'glowColor', label: string) => (
-    <label className="color"><input type="color" value={style[key]} onChange={(e) => setStyle({ [key]: e.target.value })} />{label}</label>
-  );
+  const paint = (key: string, value: string) => setStyle({ [key]: value });
   const choice = <K extends 'animation' | 'highlightAnimation' | 'exit' | 'easing' | 'layout' | 'reveal'>(key: K, label: string, options: [string, string][]) => (
     <>
       <label htmlFor={key}>{label}</label>
@@ -103,22 +105,15 @@ export function Looks({ info, settings, words, onSettings, onHighlight, onClear 
               <button onClick={onHighlight} disabled={!words.length}><WandSparkles />Elegirlas por mí</button>
               <button onClick={onClear} disabled={!highlighted}>Quitar todas</button>
             </div>
-            <div className="colors wide">{color('highlightColor', 'Color')}{color('glowColor', 'Brillo')}</div>
+            <Colors fields={[['highlightColor', 'Color'], ['glowColor', 'Brillo']]} values={style} onPick={paint} />
             <Slider label="Tamaño" value={style.highlightScale} min={0.8} max={3} step={0.05} show={percent(style.highlightScale)} onChange={(highlightScale) => setStyle({ highlightScale })} />
             <Slider label="Brillo" value={style.glow} min={0} max={1} step={0.05} show={percent(style.glow)} onChange={(glow) => setStyle({ glow })} />
-            <label htmlFor="highlight-font">Fuente</label>
-            <select id="highlight-font" value={style.highlightFont} onChange={(e) => setStyle({ highlightFont: e.target.value })}>
-              <option value="">La misma</option>
-              {info.fonts.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-            </select>
+            <FontPicker id="highlight-font" label="Fuente" none="La misma" fonts={info.fonts} value={style.highlightFont} onChange={(highlightFont) => setStyle({ highlightFont })} onImport={onImportFont} onRemove={onRemoveFont} />
             <Check label="Colorear cada palabra al decirla" value={style.karaoke} onChange={(karaoke) => setStyle({ karaoke })} />
           </Group>
           <Group title="Texto">
-            <label htmlFor="font">Fuente</label>
-            <select id="font" value={style.font} onChange={(e) => setStyle({ font: e.target.value })}>
-              {info.fonts.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-            </select>
-            <div className="colors wide">{color('color', 'Texto')}{color('strokeColor', 'Borde')}</div>
+            <FontPicker id="font" label="Fuente" fonts={info.fonts} value={style.font} onChange={(font) => setStyle({ font })} onImport={onImportFont} onRemove={onRemoveFont} />
+            <Colors fields={[['color', 'Texto'], ['strokeColor', 'Borde']]} values={style} onPick={paint} />
             <Slider label="Tamaño" value={style.size} min={5} max={24} show={String(style.size)} onChange={(size) => setStyle({ size })} />
             <Slider label="Borde" value={style.stroke} min={0} max={2.5} step={0.1} show={percent(style.stroke)} onChange={(stroke) => setStyle({ stroke })} />
             <Slider label="Líneas" value={style.spacing} min={0.5} max={1.6} step={0.05} show={percent(style.spacing)} onChange={(spacing) => setStyle({ spacing })} />

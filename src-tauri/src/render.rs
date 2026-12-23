@@ -33,13 +33,13 @@ pub fn subtitles(montage: &Montage, style: &Style) -> String {
     );
     let fonts = [false, true].map(|highlight| {
         let font = captions::font(style, highlight);
-        let (family, bold) = font.map_or(("Arial", 1), |f| (f.css, u8::from(f.weight == 700)));
-        (family, bold, captions::metrics(font).ratio())
+        let family = font.as_ref().map_or("Arial".into(), |f| f.name.replace(['{', '}', '\\'], ""));
+        (family, captions::metrics(font.as_deref()).ratio())
     });
     let cs = |t: f64| (t * 100.0).round() as i64;
     for (index, c) in montage.captions.iter().enumerate() {
         for word in &c.words {
-            let (family, bold, ratio) = fonts[usize::from(word.highlight)];
+            let (family, ratio) = &fonts[usize::from(word.highlight)];
             // Las llaves y barras tienen significado en ASS.
             let text = word.text.replace('{', "(").replace('}', ")").replace('\\', "/").replace('\n', " ");
             let timing = captions::timing(style, c, word);
@@ -85,7 +85,7 @@ pub fn subtitles(montage: &Montage, style: &Style) -> String {
                     let (from, to) = (look(&a), look(&b));
                     let change = if from == to { String::new() } else { format!("\\t({to})") };
                     ass += &format!(
-                        "Dialogue: {},{},{},T,,0,0,0,,{{{place}\\fn{family}\\b{bold}\\fs{:.1}\\1c{}\\3c{}\\bord{:.1}{from}{change}}}{text}\n",
+                        "Dialogue: {},{},{},T,,0,0,0,,{{{place}\\fn{family}\\b0\\fs{:.1}\\1c{}\\3c{}\\bord{:.1}{from}{change}}}{text}\n",
                         layer.order, timestamp(pair[0]), timestamp(pair[1]), word.size * ratio, layer.fill, layer.stroke, layer.outline,
                     );
                 }
@@ -135,9 +135,11 @@ pub fn mix_audio(source: &[f32], montage: &Montage, volume: f64) -> Vec<f32> {
     for (n, sound) in montage.sounds.iter().enumerate() {
         let start = at(sound.at);
         let end = montage.sounds.get(n + 1).map_or(total, |s| at(s.at)).min(total);
-        let effect = made.entry(&sound.id).or_insert_with(|| sfx::find(&sound.id).map(sfx::samples).unwrap_or_default());
+        let effect = made.entry(&sound.id).or_insert_with(|| sfx::audio(&sound.id));
         for (i, s) in effect.iter().enumerate().take_while(|(i, _)| start + i < end) {
-            let v = s * volume as f32;
+            // Uno largo se corta cuando empieza el siguiente: se apaga antes para que no chasquee.
+            let left = (end - start - i) as f32 / fade as f32;
+            let v = s * volume as f32 * left.min(1.0);
             out[(start + i) * 2] += v;
             out[(start + i) * 2 + 1] += v;
         }
@@ -189,6 +191,9 @@ fn frames(clip: &Clip, fps: f64) -> (i64, i64) {
     ((clip.source.start * fps).round() as i64, (clip.source.end * fps).round() as i64)
 }
 
+/// La carpeta lleva las fuentes que se usan: así no hace falta que estén instaladas.
+const SUBTITLES: &str = "ass=subtitulos.ass:fontsdir=fuentes";
+
 /// `first` es el fotograma del original en el que empieza a leerse.
 pub fn video_filter(media: &Media, montage: &Montage, run: &[Clip], first: i64) -> String {
     let fps = media.fps;
@@ -205,10 +210,10 @@ pub fn video_filter(media: &Media, montage: &Montage, run: &[Clip], first: i64) 
     }
     if !montage.captions.is_empty() {
         filter += &if whole {
-            ",ass=subtitulos.ass".to_string()
+            format!(",{SUBTITLES}")
         } else {
             let at = (run[0].at * fps).round() as i64;
-            format!(",setpts=(N+{at})/({fps:.6}*TB),ass=subtitulos.ass,setpts=N/({fps:.6}*TB)")
+            format!(",setpts=(N+{at})/({fps:.6}*TB),{SUBTITLES},setpts=N/({fps:.6}*TB)")
         };
     }
     filter
@@ -228,6 +233,11 @@ pub fn export(job: &Job, work: &Path, cancel: &AtomicBool, mut progress: impl Fn
     let fail = |e: std::io::Error| format!("No se pudo preparar la exportación: {e}");
     fs::create_dir_all(work).map_err(fail)?;
     fs::write(work.join("subtitulos.ass"), subtitles(job.montage, &job.settings.style)).map_err(fail)?;
+    let fonts = work.join("fuentes");
+    fs::create_dir_all(&fonts).map_err(fail)?;
+    for font in [false, true].into_iter().filter_map(|highlight| captions::font(&job.settings.style, highlight)) {
+        fs::copy(&font.path, fonts.join(font.path.file_name().unwrap_or_default())).map_err(|e| format!("No se pudo leer la fuente {}: {e}", font.label))?;
+    }
     if job.media.has_audio {
         let source = ffmpeg::extract_pcm(job.voice.unwrap_or(job.source), sfx::RATE, 2, "")?;
         let mut mix = mix_audio(&source, job.montage, job.settings.sfx_volume);
