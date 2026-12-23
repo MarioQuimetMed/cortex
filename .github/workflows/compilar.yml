@@ -65,14 +65,14 @@ jobs:
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
-          curl.exe -fsSL --retry 3 -o $zip "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG/ffmpeg-$env:FFMPEG-essentials_build.zip"
+          curl.exe -fsSL --retry 6 --retry-delay 20 -o $zip "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG/ffmpeg-$env:FFMPEG-essentials_build.zip"
           if ((Get-FileHash $zip).Hash -ne $env:FFMPEG_ZIP_SHA256) { throw "FFmpeg no es el esperado." }
           Expand-Archive $zip "$env:RUNNER_TEMP\ffmpeg"
           New-Item -ItemType Directory -Force src-tauri/bin | Out-Null
           Copy-Item "$env:RUNNER_TEMP\ffmpeg\*\bin\ffmpeg.exe" src-tauri/bin/ffmpeg.exe
-          curl.exe -fsSL --retry 3 -o src-tauri/bin/voz.onnx $env:VOZ
+          curl.exe -fsSL --retry 6 --retry-delay 20 -o src-tauri/bin/voz.onnx $env:VOZ
           if ((Get-FileHash src-tauri/bin/voz.onnx).Hash -ne $env:VOZ_SHA256) { throw "El modelo de limpieza no es el esperado." }
-          curl.exe -fsSL --retry 3 -o src-tauri/bin/maxima.safetensors $env:MAXIMA
+          curl.exe -fsSL --retry 6 --retry-delay 20 -o src-tauri/bin/maxima.safetensors $env:MAXIMA
           if ((Get-FileHash src-tauri/bin/maxima.safetensors).Hash -ne $env:MAXIMA_SHA256) { throw "El modelo de limpieza máxima no es el esperado." }
 
       - name: Recuperar el SDK de Vulkan
@@ -87,7 +87,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = "$env:RUNNER_TEMP\vulkan.exe"
-          curl.exe -fsSL --retry 3 -o $setup "https://sdk.lunarg.com/sdk/download/$env:VULKAN/windows/vulkansdk-windows-X64-$env:VULKAN.exe"
+          curl.exe -fsSL --retry 6 --retry-delay 20 -o $setup "https://sdk.lunarg.com/sdk/download/$env:VULKAN/windows/vulkansdk-windows-X64-$env:VULKAN.exe"
           if ((Get-FileHash $setup).Hash -ne $env:VULKAN_SHA256) { throw "El SDK de Vulkan no es el esperado." }
           Start-Process $setup -Wait -ArgumentList "--root C:\VulkanSDK\$env:VULKAN --accept-licenses --default-answer --confirm-command install"
 
