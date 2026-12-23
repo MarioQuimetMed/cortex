@@ -197,6 +197,8 @@ try {
   await js(`[...document.querySelectorAll('.settings button')].find((b) => b.textContent === 'Voz de estudio').click()`);
   await until('la vista previa suena limpia', `/voz2-strong-true-true/.test(decodeURIComponent(document.querySelector('video').src)) && document.querySelector('video').readyState >= 2`);
   await shot('revisar');
+  await js(`[...document.querySelectorAll('.settings button')].find((b) => b.textContent === 'Voz de estudio').scrollIntoView({ block: 'center' })`);
+  await shot('voz');
   const first = await montage();
   const boxes = `[...document.querySelectorAll('.settings details .cuts input[type=checkbox]')]`;
   assert.equal(first.silences.length, await js(`document.querySelector('.settings details').querySelectorAll('li').length`), 'cada silencio en su fila');
@@ -297,8 +299,9 @@ try {
   await word(3);
   await js(`(() => { const s = document.querySelector('.words .act select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'whoosh'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   assert.equal((await state()).words[3].sound, 'whoosh');
+  assert(await js(`document.querySelector('.word.tone').getBoundingClientRect().height < 40`), 'la nota no cambia el tamaño de la palabra');
   assert.equal((await montage()).sounds[0].id, 'whoosh', 'la palabra elegida suena con el suyo');
-  await js(`document.querySelector('.sounds').scrollIntoView({ block: 'center' })`);
+  await js(`document.querySelector('ul.sounds').scrollIntoView({ block: 'center' })`);
   await shot('sonidos');
   await key('Escape');
   await press('Todos');

@@ -60,7 +60,6 @@ fn piece(network: &Network, input: &[f32], from: usize, to: usize, step: &dyn Fn
     let steps = (to as i64 + DELAY as i64 - first + HOP as i64 - 1) / HOP as i64;
     let mut out = vec![0.0f32; to - from];
     let mut state = Tensor::from_shape(&[network.start.len()], &network.start)?.into_tvalue();
-    let mut run = network.plan.spawn()?;
     let mut seed = 1u32;
     for n in 0..steps {
         if n % 100 == 0 && !step() {
@@ -78,7 +77,8 @@ fn piece(network: &Network, input: &[f32], from: usize, to: usize, step: &dyn Fn
         for (pair, bin) in spectrum.chunks_exact_mut(2).zip(&bins) {
             pair.copy_from_slice(&[bin.re, bin.im]);
         }
-        let mut found = run.run(tvec![Tensor::from_shape(&[1, 1, BINS, 2], &spectrum)?.into(), state])?;
+        // Cada paso empieza de cero: la memoria ya va en `state`, y tract guardaría otra por su cuenta que da un resultado distinto.
+        let mut found = network.plan.run(tvec![Tensor::from_shape(&[1, 1, BINS, 2], &spectrum)?.into(), state])?;
         state = found.remove(1);
         for (bin, pair) in bins.iter_mut().zip(found[0].try_as_plain_ram()?.as_slice::<f32>()?.chunks_exact(2)) {
             *bin = Complex32::new(pair[0], pair[1]);

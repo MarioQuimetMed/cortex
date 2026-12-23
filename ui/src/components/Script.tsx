@@ -282,7 +282,7 @@ const Phrase = memo(function Phrase({ from, words, range, editing, matched, play
           const names = ['word'];
           if (w.cut || w.gone) names.push('cut');
           if (w.highlight) names.push('highlight');
-          if (w.sound && w.sound !== 'none') names.push('sounds');
+          if (w.sound && w.sound !== 'none') names.push('tone');
           if (inRange(i, range) || w.picked) names.push('selected');
           if (matched?.has(i)) names.push('match');
           const state = [(w.cut || w.gone) && 'quitada', w.highlight && 'destacada'].filter(Boolean).join(', ');

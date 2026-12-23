@@ -46,7 +46,7 @@ Todo texto cumple contraste AA (4,5:1) sobre su fondo.
 ## Tipografía
 
 Segoe UI Variable, la fuente de Windows. Interfaz 13 px, secundario 12 px, guion 17 px con interlineado 1,65, inicio 22 px.
-Las cifras que cambian usan ancho fijo. El tamaño del guion es mayor a propósito: es lo que se lee.
+Las cifras que cambian usan ancho fijo. En la lista de fuentes, cada nombre se escribe con la suya. El tamaño del guion es mayor a propósito: es lo que se lee.
 
 ## Medidas
 
@@ -78,7 +78,7 @@ Se ven aunque Windows tenga las animaciones desactivadas: así saldrán en el vi
 
 - Barra de título del sistema, con su mismo tema. La ventana recuerda tamaño y posición y no se muestra hasta estar lista.
 - Una sola instancia. Abrir y guardar con los diálogos de Windows. Menús nativos, también con el botón derecho.
-- Se puede soltar un video en la ventana o sobre el icono del programa.
+- Se puede soltar un video en la ventana o sobre el icono del programa; en la ventana, también fuentes y sonidos.
 
 ## Teclado
 

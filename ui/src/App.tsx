@@ -122,7 +122,8 @@ export function App() {
 
   const downloadModel = useCallback(() => run('Descargando el modelo de voz', async () => {
     await api.downloadModel(hearingRef.current.model);
-    setInfo(await api.info());
+    const { models } = await api.info();
+    setInfo((i) => i && { ...i, models });
     return true;
   }), [run]);
 

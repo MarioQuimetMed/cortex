@@ -14,10 +14,11 @@ Los proyectos, el modelo y FFmpeg se guardan en `%LOCALAPPDATA%\Cortex`. Para qu
 
 1. **Cortes.** Cuánto dura ahora y cuánto se quitó. Cada silencio, cada toma repetida y cada muletilla se puede oír y recuperar; en las
    repeticiones se elige qué toma se queda. «Ajuste fino» cambia la pausa mínima y el respiro. Si la transcripción salió mal, desde aquí
-   se repite con otro idioma o con los nombres difíciles escritos.
-2. **Estilo.** Un estilo de partida con su muestra, palabras destacadas, colores, tamaño y movimiento. Los estilos propios se guardan
-   con un nombre. El subtítulo se coloca arrastrándolo sobre el video.
-3. **Exportar.** Doce sonidos que se van turnando, la forma (original, 9:16, 1:1 o 16:9), el nombre y el resultado: proyecto de CapCut, MP4 o
+   se repite con otro idioma o con los nombres difíciles escritos. «Voz de estudio» quita el ruido, realza la voz y deja el volumen parejo;
+   cada cosa se puede elegir por separado.
+2. **Estilo.** Un estilo de partida con su muestra, palabras destacadas, fuentes, colores, tamaño, movimiento y sonidos. Los estilos
+   propios se guardan con un nombre. El subtítulo se coloca arrastrándolo sobre el video.
+3. **Exportar.** La forma (original, 9:16, 1:1 o 16:9), el nombre y el resultado: proyecto de CapCut, MP4 o
    subtítulos SRT.
 
 En «Nombres», antes de abrir el video, escribe las marcas y los apellidos que dices: así salen bien en los subtítulos.
@@ -27,6 +28,16 @@ En «Nombres», antes de abrir el video, escribe las marcas y los apellidos que 
 Arrastra sobre la onda para elegir una parte y pulsa «Quitar» (o Supr). Los bordes de lo elegido se pueden ajustar. S divide el
 video en el cursor y deja elegido el trozo más corto; un clic elige otro. Una sección se mueve arrastrando su franja numerada.
 R gira lo elegido o, si no hay nada elegido, todo el video.
+
+### Fuentes, colores y sonidos propios
+
+- **Fuentes.** La lista muestra las de Windows, cada una con su letra, y las que importes (TTF, OTF o TTC) sin tener que instalarlas. La estrella
+  la pone arriba, en «Favoritas». «Sin tildes» avisa de las que no tienen todas las letras del español.
+- **Colores.** Al pulsar un color se abre su paleta: el selector, el código (`#ff9a3d`) y los favoritos, que sirven para todos los colores.
+- **Sonidos.** Suenan con las palabras destacadas y se van turnando. «Añadir desde un archivo» acepta audio o video; Cortex quita el silencio
+  del principio, lo deja al volumen de los demás y usa como mucho 8 segundos. Desde el guion, cada palabra puede llevar uno concreto o ninguno.
+
+Las fuentes y los sonidos también se añaden soltando sus archivos en la ventana.
 
 ### Trabajar con el texto
 
@@ -49,7 +60,8 @@ El video unido se guarda en la carpeta del proyecto y se borra al quitarlo de la
 
 Hace falta Node 22, Rust, Visual Studio Build Tools 2022 (C++), CMake, LLVM y el SDK de Vulkan
 (`winget install KhronosGroup.VulkanSDK`). Copia un `ffmpeg.exe` estático con libx264,
-libass y zimg (el «essentials» de gyan.dev sirve) en `src-tauri/bin/`.
+libass y zimg (el «essentials» de gyan.dev sirve) en `src-tauri/bin/`, y ahí mismo, con el nombre `voz.onnx`, el
+modelo [dpdfnet2_48khz_hr](https://huggingface.co/Ceva-IP/DPDFNet/tree/main/onnx).
 
 ```powershell
 npm install
@@ -77,7 +89,10 @@ La etiqueta espera a que termine la compilación de `main` y publica ese mismo `
 |---|---|
 | `src-tauri/src/ffmpeg.rs` | FFmpeg incluido: lectura, vista previa y audio |
 | `src-tauri/src/speech.rs` | Detecta la voz y los silencios |
-| `src-tauri/src/voice.rs` | Quita el ruido (RNNoise) y nivela el volumen de la voz |
+| `src-tauri/src/clean.rs` | Separa la voz del ruido con la red DPDFNet |
+| `src-tauri/src/voice.rs` | Limpia, realza y nivela la voz |
+| `src-tauri/src/fonts.rs` | Fuentes de Windows e importadas |
+| `src-tauri/src/sfx.rs` | Sonidos de Cortex y propios |
 | `src-tauri/src/whisper.rs` | Descarga el modelo y transcribe |
 | `src-tauri/src/gpu.rs` | Elige la tarjeta gráfica para transcribir y para el video |
 | `src-tauri/src/names.rs` | Escribe bien los nombres y marcas que se le indican |
@@ -104,7 +119,8 @@ dos, transcribe con la dedicada. Si no hay ninguna compatible, usa el procesador
 - El formato de CapCut no es público. Se sigue la estructura documentada por
   [pyCapCut](https://github.com/GuanYixuan/pyCapCut) y puede cambiar con una actualización.
 - El tamaño del texto en CapCut puede variar un poco respecto a la vista previa: usa su propia unidad.
-- La limpieza de ruido está pensada para voz: con música o con otras personas hablando de fondo hace poco.
+- La limpieza de ruido deja solo la voz: también quita la música. No separa a otras personas que hablen de fondo, y quita solo parte del eco.
+- CapCut busca las fuentes importadas en la carpeta de datos de Cortex: si la borras o abres el proyecto en otra computadora, usará otra.
 - Los silencios se detectan por volumen: con música de fondo alta se encuentran menos pausas.
 - Necesita un procesador con AVX2 (2013 en adelante).
 
